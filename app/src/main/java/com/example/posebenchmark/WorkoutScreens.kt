@@ -1,14 +1,21 @@
 package com.example.posebenchmark
 
 import android.content.Intent
+import android.content.Context
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
@@ -17,26 +24,58 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 
 internal object WorkoutUi {
-    const val BG = 0xff10151d.toInt()
-    const val CARD = 0xff1b2430.toInt()
-    const val ACCENT = 0xff6fe0b5.toInt()
+    const val BG = 0xff101413.toInt()
+    const val CARD = 0xff1b2420.toInt()
+    const val ACCENT = 0xffbded80.toInt()
+    const val MUTED = 0xffafbeb5.toInt()
+    const val LINE = 0xff38483e.toInt()
+
+    fun dp(context: Context, value: Int) = (value * context.resources.displayMetrics.density + .5f).toInt()
+
+    fun surface(context: Context, color: Int, radius: Int, stroke: Int? = null) =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(context, radius).toFloat()
+            stroke?.let { setStroke(dp(context, 1), it) }
+        }
+
+    fun control(context: Context, color: Int, radius: Int, stroke: Int? = null) =
+        RippleDrawable(ColorStateList.valueOf(0x337f9388), surface(context, color, radius, stroke), null)
 
     fun column(activity: ComponentActivity): LinearLayout = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(24, 36, 24, 24)
+        setPadding(dp(activity, 24), dp(activity, 24), dp(activity, 24), dp(activity, 24))
         setBackgroundColor(BG)
     }
+    fun screen(activity: ComponentActivity, content: LinearLayout) = ScrollView(activity).apply {
+        isFillViewport = true
+        setBackgroundColor(BG)
+        addView(content)
+        ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+    }
+
     fun text(activity: ComponentActivity, value: String, size: Float = 18f): TextView =
         TextView(activity).apply {
             text = value
             textSize = size
             setTextColor(Color.WHITE)
-            setPadding(8, 14, 8, 14)
+            setPadding(0, dp(activity, 8), 0, dp(activity, 8))
+            if (size >= 24f) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
-    fun button(activity: ComponentActivity, value: String, action: () -> Unit): Button =
+    fun button(activity: ComponentActivity, value: String, primary: Boolean = false, action: () -> Unit): Button =
         Button(activity).apply {
             text = value
             isAllCaps = false
+            textSize = 15f
+            setTextColor(if (primary) BG else Color.WHITE)
+            backgroundTintList = null
+            background = control(activity, if (primary) ACCENT else CARD, 14, if (primary) null else LINE)
+            minHeight = dp(activity, 50)
+            layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(activity, 10) }
             setOnClickListener { action() }
         }
 }
@@ -47,26 +86,42 @@ class HomeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val root = WorkoutUi.column(this)
-        root.addView(WorkoutUi.text(this, "GYM BUDDY", 32f))
-        root.addView(WorkoutUi.text(this, "Choose how you want to train today."))
-        val occupancyCard = WorkoutUi.text(this, "GYM RIGHT NOW\nChecking gym occupancy...", 20f)
-        occupancyCard.setPadding(24, 20, 24, 20)
-        occupancyCard.background = GradientDrawable().apply {
-            setColor(WorkoutUi.CARD)
-            cornerRadius = 18 * resources.displayMetrics.density
+        root.addView(WorkoutUi.text(this, "Gym Buddy", 44f))
+        root.addView(WorkoutUi.text(this, "Live form coaching for squats and push-ups", 16f).apply {
+            setTextColor(WorkoutUi.MUTED)
+        })
+        root.addView(WorkoutUi.button(this, "Quick Analyze", primary = true) {
+            startActivity(Intent(this, MainActivity::class.java))
+        })
+        root.addView(WorkoutUi.button(this, "Workout Mode") {
+            startActivity(Intent(this, WorkoutSetupActivity::class.java))
+        })
+        val occupancyPanel = WorkoutUi.column(this).apply {
+            val padding = WorkoutUi.dp(this@HomeActivity, 16)
+            setPadding(padding, padding, padding, padding)
+            background = WorkoutUi.surface(this@HomeActivity, WorkoutUi.CARD, 20, WorkoutUi.LINE)
         }
-        root.addView(occupancyCard)
-        root.addView(WorkoutUi.button(this, "Refresh count") {
+        root.addView(occupancyPanel, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = WorkoutUi.dp(this@HomeActivity, 28)
+        })
+        occupancyPanel.addView(WorkoutUi.text(this, "Gym occupancy", 20f))
+        val occupancyCard = WorkoutUi.text(this, "Checking gym occupancy…", 15f).apply {
+            setTextColor(WorkoutUi.MUTED)
+        }
+        occupancyPanel.addView(occupancyCard)
+        occupancyPanel.addView(WorkoutUi.button(this, "Refresh count") {
             occupancyViewModel.refreshNow()
         })
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 occupancyViewModel.state.collect { state ->
                     occupancyCard.text = when (state) {
-                        GymOccupancyUiState.Loading -> "GYM RIGHT NOW\nChecking gym occupancy..."
-                        GymOccupancyUiState.Unavailable -> "GYM RIGHT NOW\nGym occupancy unavailable"
+                        GymOccupancyUiState.Loading -> "Checking gym occupancy…"
+                        GymOccupancyUiState.Unavailable -> "Gym occupancy unavailable"
                         is GymOccupancyUiState.Available -> buildString {
-                            append("GYM RIGHT NOW\n${state.room.count} people in gym")
+                            val count = state.room.count
+                            val personLabel = if (count == 1L) "person" else "people"
+                            append("$count $personLabel in the gym")
                             if (state.stale) {
                                 append("\nLast updated ${formatAge(state.ageSeconds)} ago")
                                 if (state.connectionUnavailable) append("\nConnection temporarily unavailable")
@@ -80,13 +135,7 @@ class HomeActivity : ComponentActivity() {
                 }
             }
         }
-        root.addView(WorkoutUi.button(this, "Quick Analyze") {
-            startActivity(Intent(this, MainActivity::class.java))
-        })
-        root.addView(WorkoutUi.button(this, "Workout Mode") {
-            startActivity(Intent(this, WorkoutSetupActivity::class.java))
-        })
-        setContentView(root)
+        setContentView(WorkoutUi.screen(this, root))
     }
 
     override fun onStart() {
@@ -129,8 +178,7 @@ class WorkoutSetupActivity : ComponentActivity() {
                 showSetup()
             })
         }
-        root.addView(WorkoutUi.text(this, "More exercises can be added to future routines.", 14f))
-        setContentView(root)
+        setContentView(WorkoutUi.screen(this, root))
     }
 
     private fun showSetup() {
@@ -144,7 +192,7 @@ class WorkoutSetupActivity : ComponentActivity() {
         root.addView(stepper("Sets", { sets }, { sets = it; setsLabel.text = "Sets: $sets" }, 1, 20))
         root.addView(repsLabel)
         root.addView(stepper("Reps", { reps }, { reps = it; repsLabel.text = "Reps per set: $reps" }, 1, 100))
-        root.addView(WorkoutUi.button(this, "START WORKOUT") {
+        root.addView(WorkoutUi.button(this, "Start workout", primary = true) {
             startActivity(Intent(this, MainActivity::class.java).apply {
                 putExtra(MainActivity.EXTRA_WORKOUT_EXERCISE, exercise.exerciseType.name)
                 putExtra(MainActivity.EXTRA_WORKOUT_SETS, sets)
@@ -152,7 +200,7 @@ class WorkoutSetupActivity : ComponentActivity() {
             })
         })
         root.addView(WorkoutUi.button(this, "Back to exercises") { showRoutine() })
-        setContentView(root)
+        setContentView(WorkoutUi.screen(this, root))
     }
 
     private fun stepper(label: String, get: () -> Int, set: (Int) -> Unit,

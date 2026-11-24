@@ -19,12 +19,20 @@ class WorkoutSessionManager(private val plan: WorkoutExercise) {
     private val setResults = mutableListOf<SetResult>()
     private val currentReps = mutableListOf<RepResult>()
     private val samples = ArrayDeque<MovementSample>()
+    private val tracking = WorkoutTrackingRecorder()
 
     fun start(timestampMs: Long) {
         check(state == WorkoutSessionState.NOT_STARTED)
         sessionStart = timestampMs
         setStart = timestampMs
+        tracking.startSet(timestampMs)
         state = WorkoutSessionState.ACTIVE_SET
+    }
+
+    fun recordTracking(callbackMs: Long, submitMs: Long, setup: SetupDisplay, camera: WorkoutCamera) {
+        if (state == WorkoutSessionState.ACTIVE_SET) {
+            tracking.record(sessionStart, callbackMs, submitMs, setup, camera)
+        }
     }
 
     fun recordSample(timestampMs: Long, depth: Double) {
@@ -41,6 +49,7 @@ class WorkoutSessionManager(private val plan: WorkoutExercise) {
         currentRep++
         currentReps += RepResult(currentSet, currentRep, metrics)
         if (currentRep == plan.reps) {
+            tracking.finishSet()
             setResults += SetResult(currentSet, plan.reps, setStart, timestampMs, currentReps.toList())
             currentReps.clear()
             state = if (currentSet == plan.sets) WorkoutSessionState.WORKOUT_COMPLETE
@@ -53,12 +62,13 @@ class WorkoutSessionManager(private val plan: WorkoutExercise) {
         currentSet++
         currentRep = 0
         setStart = timestampMs
+        tracking.startSet(timestampMs)
         state = WorkoutSessionState.ACTIVE_SET
     }
 
     fun result(): WorkoutSessionResult {
         check(state == WorkoutSessionState.WORKOUT_COMPLETE)
         return WorkoutSessionResult(plan.exerciseType, plan.sets, plan.reps,
-            sessionStart, setResults.last().endTimestamp, setResults.toList(), samples.toList())
+            sessionStart, setResults.last().endTimestamp, setResults.toList(), samples.toList(), tracking.result())
     }
 }

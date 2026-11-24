@@ -5,6 +5,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WorkoutSessionManagerTest {
+    @Test fun workoutTrackingIncludesMissingPosesAndSkipsRestAndStaleFrames() {
+        val session = WorkoutSessionManager(WorkoutExercise(ExerciseType.PUSH_UP, 2, 1))
+        val camera = WorkoutCamera(front = false, width = 480, height = 640)
+        val locked = SetupDisplay(placementLocked = true, canScore = true)
+        session.start(1_000)
+        session.recordTracking(1_050, 1_040, SetupDisplay(), camera)
+        session.recordTracking(1_500, 1_480, locked, camera)
+        session.recordTracking(3_100, 3_020, locked, camera)
+        session.completedRep(3_100, PushUpRepMetrics(2_500, 3_100, 95.0))
+        session.recordTracking(4_500, 4_480, locked, camera)
+        session.startNextSet(5_000)
+        session.recordTracking(5_100, 4_990, locked, camera)
+        session.recordTracking(5_500, 5_470, locked, camera)
+        session.completedRep(5_500, PushUpRepMetrics(5_050, 5_500, 100.0))
+
+        val result = session.result().tracking!!
+        assertEquals(500L, result.timeToLockMs)
+        assertEquals(4, result.callbacks)
+        assertEquals(3, result.callbacksWithRequiredJoints)
+        assertEquals(2_600L, result.measurementMs)
+        assertEquals(4.0 / 2.6, result.meanFps!!, .0001)
+        assertEquals(1.0, result.medianFps!!, .0001)
+        assertEquals(0, result.minimumIntervalFps)
+        assertEquals(25.0, result.medianLatencyMs, .0001)
+        assertEquals(80, result.p95LatencyMs)
+        assertEquals(setOf(camera), result.cameras)
+    }
+
     @Test fun pushUpSessionFinishesWithPushUpMetrics() {
         val session = WorkoutSessionManager(WorkoutExercise(ExerciseType.PUSH_UP, 1, 2))
         session.start(1_000)

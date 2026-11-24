@@ -52,7 +52,8 @@ data class WorkoutSessionResult(
     val startTimestamp: Long,
     val endTimestamp: Long,
     val setResults: List<SetResult>,
-    val movementSamples: List<MovementSample>
+    val movementSamples: List<MovementSample>,
+    val tracking: WorkoutTrackingMetrics? = null
 ) {
     val completedSets: Int get() = setResults.size
     val totalReps: Int get() = setResults.sumOf { it.completedReps }

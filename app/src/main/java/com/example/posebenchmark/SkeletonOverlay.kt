@@ -3,12 +3,11 @@ package com.example.posebenchmark
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.view.View
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
-import kotlin.math.min
+import kotlin.math.max
 
 /** Visualization only. Call setters on the UI thread, as MainActivity already does. */
 class SkeletonOverlay(context: Context) : View(context) {
@@ -37,11 +36,19 @@ class SkeletonOverlay(context: Context) : View(context) {
 
         private fun colorFor(state: PostureVisualState): Int = when (state) {
             PostureVisualState.NORMAL -> Color.WHITE
-            PostureVisualState.GOOD -> Color.GREEN
-            PostureVisualState.WARNING -> Color.YELLOW
-            PostureVisualState.WRONG -> Color.RED
+            PostureVisualState.GOOD -> Color.rgb(76, 217, 100)
+            PostureVisualState.WARNING -> Color.rgb(255, 69, 58)
+            PostureVisualState.WRONG -> Color.rgb(255, 59, 48)
         }
     }
+
+    var isMirrored: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
 
     private val density = resources.displayMetrics.density
     private var landmarks: List<NormalizedLandmark> = emptyList()
@@ -74,7 +81,6 @@ class SkeletonOverlay(context: Context) : View(context) {
             color = paintColor
         }
     private val bonePaint = strokePaint(BONE_WIDTH)
-    private val wrongBonePattern = DashPathEffect(floatArrayOf(12f * density, 7f * density), 0f)
     private val boneOutlinePaint = strokePaint(BONE_WIDTH + 2 * BONE_OUTLINE_WIDTH, Color.BLACK)
     private val arrowPaint = strokePaint(ARROW_WIDTH)
     private val arrowOutlinePaint = strokePaint(ARROW_WIDTH + 2 * ARROW_OUTLINE_WIDTH, Color.BLACK)
@@ -124,6 +130,10 @@ class SkeletonOverlay(context: Context) : View(context) {
                 if ((start == connection.startIndex && end == connection.endIndex) ||
                     (start == connection.endIndex && end == connection.startIndex)) {
                     boneStates[i] = connection.state
+                    if (connection.state == PostureVisualState.WRONG || connection.state == PostureVisualState.WARNING) {
+                        if (jointStates[start] == PostureVisualState.NORMAL) jointStates[start] = connection.state
+                        if (jointStates[end] == PostureVisualState.NORMAL) jointStates[end] = connection.state
+                    }
                 }
             }
         }
@@ -149,8 +159,10 @@ class SkeletonOverlay(context: Context) : View(context) {
     }
 
     private fun updateScreenCoordinates() {
-        // Preserve the camera's FIT_CENTER scale and letterbox offsets.
-        val scale = min(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
+        // Match the preview's center crop of the same camera bitmap.
+        val scaleX = width.toFloat() / imageWidth
+        val scaleY = height.toFloat() / imageHeight
+        val scale = max(scaleX, scaleY)
         displayedWidth = imageWidth * scale
         displayedHeight = imageHeight * scale
         offsetX = (width - displayedWidth) / 2f
@@ -159,7 +171,8 @@ class SkeletonOverlay(context: Context) : View(context) {
             val filter = filters[index]
             renderable[index] = filter.visible
             if (filter.visible) {
-                screenX[index] = filter.x * displayedWidth + offsetX
+                val normX = if (isMirrored) (1f - filter.x) else filter.x
+                screenX[index] = normX * displayedWidth + offsetX
                 screenY[index] = filter.y * displayedHeight + offsetY
             }
         }
@@ -168,37 +181,43 @@ class SkeletonOverlay(context: Context) : View(context) {
     private fun drawBones(canvas: Canvas) {
         for (i in BONES.indices) {
             val (start, end) = BONES[i]
-            if (!renderable[start] || !renderable[end]) continue
-            bonePaint.color = colorFor(boneStates[i])
-            bonePaint.pathEffect = if (boneStates[i] == PostureVisualState.WRONG)
-                wrongBonePattern else null
-            canvas.drawLine(screenX[start], screenY[start], screenX[end], screenY[end], boneOutlinePaint)
-            canvas.drawLine(screenX[start], screenY[start], screenX[end], screenY[end], bonePaint)
+            if (renderable[start] && renderable[end]) drawBone(canvas, start, end, boneStates[i])
         }
+        // A side-on push-up can hide the knee while leaving the hip and ankle visible.
+        for (side in 0..1) {
+            val hip = 23 + side
+            val knee = 25 + side
+            val ankle = 27 + side
+            if (renderable[hip] && !renderable[knee] && renderable[ankle]) {
+                drawBone(canvas, hip, ankle, jointStates[hip])
+            }
+        }
+    }
+
+    private fun drawBone(canvas: Canvas, start: Int, end: Int, state: PostureVisualState) {
+        val isAlert = state == PostureVisualState.WRONG || state == PostureVisualState.WARNING
+        bonePaint.color = colorFor(state)
+        bonePaint.strokeWidth = if (isAlert) (BONE_WIDTH + 4f) * density else BONE_WIDTH * density
+        boneOutlinePaint.strokeWidth = bonePaint.strokeWidth + 2 * BONE_OUTLINE_WIDTH * density
+        canvas.drawLine(screenX[start], screenY[start], screenX[end], screenY[end], boneOutlinePaint)
+        canvas.drawLine(screenX[start], screenY[start], screenX[end], screenY[end], bonePaint)
     }
 
     private fun drawJoints(canvas: Canvas) {
         for (index in JOINTS) {
             if (!renderable[index]) continue
+            val isAlert = jointStates[index] == PostureVisualState.WRONG || jointStates[index] == PostureVisualState.WARNING
             jointPaint.color = colorFor(jointStates[index])
+            val radius = if (isAlert) (JOINT_RADIUS + 4f) * density else JOINT_RADIUS * density
             canvas.drawCircle(screenX[index], screenY[index],
-                (JOINT_RADIUS + JOINT_OUTLINE_WIDTH) * density, jointOutlinePaint)
-            canvas.drawCircle(screenX[index], screenY[index], JOINT_RADIUS * density, jointPaint)
-            if (jointStates[index] == PostureVisualState.WRONG) {
-                val r = JOINT_RADIUS * density * 0.58f
+                radius + JOINT_OUTLINE_WIDTH * density, jointOutlinePaint)
+            canvas.drawCircle(screenX[index], screenY[index], radius, jointPaint)
+            if (isAlert) {
+                val r = radius * 0.58f
                 canvas.drawLine(screenX[index] - r, screenY[index] - r,
                     screenX[index] + r, screenY[index] + r, jointOutlinePaint)
                 canvas.drawLine(screenX[index] - r, screenY[index] + r,
                     screenX[index] + r, screenY[index] - r, jointOutlinePaint)
-            } else if (jointStates[index] == PostureVisualState.WARNING) {
-                val r = JOINT_RADIUS * density * 0.7f
-                val triangle = Path().apply {
-                    moveTo(screenX[index], screenY[index] - r)
-                    lineTo(screenX[index] + r, screenY[index] + r)
-                    lineTo(screenX[index] - r, screenY[index] + r)
-                    close()
-                }
-                canvas.drawPath(triangle, jointOutlinePaint)
             }
         }
     }
@@ -221,7 +240,8 @@ class SkeletonOverlay(context: Context) : View(context) {
                 else -> 0f
             }
             if (target != null) {
-                val targetX = target.x * displayedWidth + offsetX
+                val normTargetX = if (isMirrored) (1f - target.x) else target.x
+                val targetX = normTargetX * displayedWidth + offsetX
                 val targetY = target.y * displayedHeight + offsetY
                 val deltaX = targetX - screenX[index]
                 val deltaY = targetY - screenY[index]
@@ -242,18 +262,20 @@ class SkeletonOverlay(context: Context) : View(context) {
             // Small corrections still need a large arrow. Place it beside the target
             // instead of running through (and beyond) the desired joint marker.
             val sideGap = if (target != null) ARROW_TARGET_SIDE_GAP * density else 0f
-            val startX = screenX[index] + dx * ARROW_GAP * density - dy * sideGap
-            val startY = screenY[index] + dy * ARROW_GAP * density + dx * sideGap
-            val endX = startX + dx * ARROW_SIZE * density
+            val effDx = if (isMirrored) -dx else dx
+            val startX = screenX[index] + effDx * ARROW_GAP * density - dy * sideGap
+            val startY = screenY[index] + dy * ARROW_GAP * density + effDx * sideGap
+            val endX = startX + effDx * ARROW_SIZE * density
             val endY = startY + dy * ARROW_SIZE * density
             arrowPaint.color = colorFor(jointStates[index])
-            drawArrow(canvas, startX, startY, endX, endY, dx, dy, arrowOutlinePaint)
-            drawArrow(canvas, startX, startY, endX, endY, dx, dy, arrowPaint)
+            drawArrow(canvas, startX, startY, endX, endY, effDx, dy, arrowOutlinePaint)
+            drawArrow(canvas, startX, startY, endX, endY, effDx, dy, arrowPaint)
         }
     }
 
     private fun drawTarget(canvas: Canvas, index: Int, target: TargetJointPosition) {
-        val x = target.x * displayedWidth + offsetX
+        val normTargetX = if (isMirrored) (1f - target.x) else target.x
+        val x = normTargetX * displayedWidth + offsetX
         val y = target.y * displayedHeight + offsetY
         val radius = TARGET_MARKER_RADIUS * density
         targetPaint.color = colorFor(jointStates[index])

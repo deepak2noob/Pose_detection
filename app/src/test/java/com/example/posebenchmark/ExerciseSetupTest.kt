@@ -26,104 +26,69 @@ class ExerciseSetupTest {
             it[27] = point(.80f, .50f)
         }
 
-    private fun activate(controller: ExerciseSetupController,
-                         profile: ExerciseProfile, pose: List<NormalizedLandmark>) {
-        controller.update(profile, pose, 1000, 1000, 0)
-        assertEquals(SetupStage.ALIGN,
-            controller.update(profile, pose, 1000, 1000, 1900).stage)
-        assertEquals(SetupStage.ALIGN,
-            controller.update(profile, pose, 1000, 1000, 3000).stage)
-        assertEquals(SetupStage.COUNTDOWN,
-            controller.update(profile, pose, 1000, 1000, 3100).stage)
-        assertTrue(controller.update(profile, pose, 1000, 1000, 5200).canScore)
+    @Test fun locksImmediatelyOnAnOffCenterSquatWithoutMatchingATemplate() {
+        val controller = ExerciseSetupController()
+        val pose = squatPose().also {
+            it[11] = point(.05f, .70f)
+            it[23] = point(.02f, .76f)
+            it[25] = point(.08f, .78f)
+            it[27] = point(.06f, .82f)
+            it[12] = point(.15f, .70f)
+            it[24] = point(.12f, .76f)
+        }
+        val setup = controller.update(ExerciseProfile.SQUAT, pose, 0)
+        assertTrue(setup.placementLocked)
+        assertTrue(setup.canScore)
+        assertTrue(setup.missingParts.isEmpty())
     }
 
-    @Test fun readinessUsesElapsedTimeAndDoesNotTriggerFromOneFrame() {
+    @Test fun followsEitherSideAndNeverReopensTheGuideAfterLoss() {
         val controller = ExerciseSetupController()
         val pose = squatPose()
-        assertEquals(SetupStage.DEMO,
-            controller.update(ExerciseProfile.SQUAT, pose, 1000, 1000, 0).stage)
-        assertEquals(SetupStage.ALIGN,
-            controller.update(ExerciseProfile.SQUAT, pose, 1000, 1000, 1900).stage)
-        assertFalse(controller.update(ExerciseProfile.SQUAT, pose, 1000, 1000, 3000).canScore)
-        assertEquals(SetupStage.COUNTDOWN,
-            controller.update(ExerciseProfile.SQUAT, pose, 1000, 1000, 3100).stage)
-        assertTrue(controller.update(ExerciseProfile.SQUAT, pose, 1000, 1000, 5200).canScore)
+        assertTrue(controller.update(ExerciseProfile.SQUAT, pose, 0).canScore)
+        assertFalse(controller.update(ExerciseProfile.SQUAT, null, 100).personLost)
+        val lost = controller.update(ExerciseProfile.SQUAT, null, 650)
+        assertTrue(lost.placementLocked)
+        assertTrue(lost.personLost)
+        assertFalse(lost.canScore)
+
+        val right = MutableList(33) { point(0f, 0f, 0f) }
+        for (i in listOf(11, 23, 25, 27)) {
+            right[i + 1] = point(.9f, pose[i].y())
+        }
+        val recovered = controller.update(ExerciseProfile.SQUAT, right, 700)
+        assertTrue(recovered.placementLocked)
+        assertTrue(recovered.canScore)
+        assertFalse(recovered.personLost)
+        controller.reset()
+        assertFalse(controller.update(ExerciseProfile.SQUAT, null, 750).placementLocked)
     }
 
-    @Test fun framingOrientationAndTemporaryLossAreGated() {
+    @Test fun partialPoseLocksTheGuideAndNamesPersistentMissingJoints() {
         val controller = ExerciseSetupController()
-        val pose = pushUpPose()
-        controller.update(ExerciseProfile.PUSH_UP, pose, 1000, 1000, 0)
-        val cropped = pushUpPose().also { it[27] = point(.98f, .50f) }
-        assertEquals(SetupHint.TOO_CLOSE,
-            controller.update(ExerciseProfile.PUSH_UP, cropped, 1000, 1000, 1900).hint)
-        val tooFar = pushUpPose().also {
-            for (i in listOf(11, 13, 15, 23, 27)) {
-                val p = it[i]
-                it[i] = point(.5f + (p.x() - .5f) * .35f,
-                    .5f + (p.y() - .5f) * .35f)
-            }
-        }
-        assertEquals(SetupHint.TOO_FAR,
-            controller.update(ExerciseProfile.PUSH_UP, tooFar, 1000, 1000, 1950).hint)
-        val shifted = pushUpPose().also {
-            for (i in listOf(11, 13, 15, 23, 27)) {
-                val p = it[i]
-                it[i] = point(p.x() - .13f, p.y())
-            }
-        }
-        assertEquals(SetupHint.MOVE_RIGHT,
-            controller.update(ExerciseProfile.PUSH_UP, shifted, 1000, 1000, 2000).hint)
-        activateAfterDemo(controller, ExerciseProfile.PUSH_UP, pose, 2100)
-        assertEquals(SetupStage.TEMPORARILY_LOST,
-            controller.update(ExerciseProfile.PUSH_UP, null, 1000, 1000, 5500).stage)
-        assertTrue(controller.update(ExerciseProfile.PUSH_UP, pose, 1000, 1000, 5700).canScore)
-        controller.update(ExerciseProfile.PUSH_UP, null, 1000, 1000, 6000)
-        assertEquals(SetupStage.ALIGN,
-            controller.update(ExerciseProfile.PUSH_UP, null, 1000, 1000, 6400).stage)
+        val pose = squatPose().also { it[27] = point(.5f, 1.03f) }
+        val partial = controller.update(ExerciseProfile.SQUAT, pose, 0)
+        assertTrue(partial.placementLocked)
+        assertFalse(partial.canScore)
+        assertTrue(partial.missingParts.isEmpty())
+        val obstructed = controller.update(ExerciseProfile.SQUAT, pose, 510)
+        assertEquals(listOf(TrackingBodyPart.ANKLE), obstructed.missingParts)
+        assertEquals("Show your ankle on one side", obstructed.trackingMessage())
+        val recovered = controller.update(ExerciseProfile.SQUAT, squatPose(), 520)
+        assertTrue(recovered.canScore)
+        assertTrue(recovered.missingParts.isEmpty())
     }
 
-    private fun activateAfterDemo(controller: ExerciseSetupController,
-                                  profile: ExerciseProfile, pose: List<NormalizedLandmark>,
-                                  start: Long) {
-        controller.update(profile, pose, 1000, 1000, start)
-        controller.update(profile, pose, 1000, 1000, start + 1200)
-        assertTrue(controller.update(profile, pose, 1000, 1000, start + 3300).canScore)
-    }
-
-    @Test fun orientationAndEitherSideAreHandledWithoutOscillation() {
+    @Test fun pushUpAcceptsKneeWhenAnkleIsOutAndNamesAnObscuredHand() {
         val controller = ExerciseSetupController()
-        val front = squatPose().also {
-            it[12] = point(.78f, .15f)
-            it[24] = point(.78f, .45f)
+        val pose = pushUpPose().also {
+            it[27] = point(1.10f, .5f)
+            it[25] = point(.68f, .48f)
         }
-        controller.update(ExerciseProfile.SQUAT, front, 1000, 1000, 0)
-        assertEquals(SetupHint.TURN_SIDEWAYS,
-            controller.update(ExerciseProfile.SQUAT, front, 1000, 1000, 1900).hint)
-
-        val rightController = ExerciseSetupController()
-        val right = squatPose().also {
-            for (i in listOf(11, 23, 25, 27)) {
-                val p = it[i]
-                it[i + 1] = point(p.x(), p.y())
-                it[i] = point(p.x(), p.y(), .4f)
-            }
-        }
-        rightController.update(ExerciseProfile.SQUAT, right, 1000, 1000, 0)
-        assertEquals(1, rightController.update(ExerciseProfile.SQUAT,
-            right, 1000, 1000, 1900).selectedSide)
-    }
-
-    @Test fun activeSquatMovementDoesNotReapplyStartTemplate() {
-        val controller = ExerciseSetupController()
-        val start = squatPose()
-        activate(controller, ExerciseProfile.SQUAT, start)
-        val lowered = squatPose().also {
-            it[23] = point(.58f, .56f)
-            it[25] = point(.65f, .66f)
-        }
-        assertTrue(controller.update(ExerciseProfile.SQUAT,
-            lowered, 1000, 1000, 5250).canScore)
+        assertTrue(controller.update(ExerciseProfile.PUSH_UP, pose, 0).canScore)
+        pose[15] = point(.22f, .72f, .1f)
+        assertFalse(controller.update(ExerciseProfile.PUSH_UP, pose, 100).canScore)
+        assertEquals(listOf(TrackingBodyPart.WRIST),
+            controller.update(ExerciseProfile.PUSH_UP, pose, 650).missingParts)
     }
 }
