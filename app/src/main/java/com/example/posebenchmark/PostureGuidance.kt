@@ -24,5 +24,12 @@ data class ConnectionCorrection(
 
 data class PostureGuidance(
     val joints: List<JointCorrection> = emptyList(),
-    val connections: List<ConnectionCorrection> = emptyList()
+    val connections: List<ConnectionCorrection> = emptyList(),
+    val formScore: Int? = null
 )
+
+internal fun formScore(vararg checks: PostureVisualState?): Int? {
+    val available = checks.filterNotNull()
+    if (available.isEmpty()) return null
+    return 100 * available.count { it == PostureVisualState.GOOD } / available.size
+}

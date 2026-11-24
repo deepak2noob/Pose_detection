@@ -28,4 +28,13 @@ class PoseTemporalFilterTest {
         assertTrue(moved.points[23].x < .53f)
         assertEquals(1f, moved.points[23].visibility, .0001f)
     }
+
+    @Test fun aSustainedJumpReanchorsWithoutWaitingForADetectionGap() {
+        val filter = PoseTemporalFilter()
+        filter.process(pose(100))
+        assertEquals(0f, filter.process(pose(150, .92f))!!.points[23].visibility)
+        val recovered = filter.process(pose(200, .93f))!!.points[23]
+        assertEquals(1f, recovered.visibility)
+        assertEquals(.93f, recovered.x, .0001f)
+    }
 }

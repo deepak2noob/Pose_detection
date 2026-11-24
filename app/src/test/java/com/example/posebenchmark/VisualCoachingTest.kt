@@ -21,10 +21,13 @@ class VisualCoachingTest {
         assertEquals(PostureVisualState.WARNING,
             coaching.pushUp(points, visual, movement, 100).joints.single().state)
         coaching.pushUp(points, visual, movement, 150)
-        assertEquals(PostureVisualState.WRONG,
-            coaching.pushUp(points, visual, movement, 200).joints.single().state)
-        assertTrue(coaching.pushUp(points, PushUpAnalysis(ExerciseTrackingState.NOT_READY),
-            movement, 250).joints.isEmpty())
+        val incorrect = coaching.pushUp(points, visual, movement, 200)
+        assertEquals(PostureVisualState.WRONG, incorrect.joints.single().state)
+        assertEquals(0, incorrect.formScore)
+        val unavailable = coaching.pushUp(points, PushUpAnalysis(ExerciseTrackingState.NOT_READY),
+            movement, 250)
+        assertTrue(unavailable.joints.isEmpty())
+        assertNull(unavailable.formScore)
     }
 
     @Test fun squatStandingTorsoCueIsLocalizedAndRecovers() {
@@ -47,7 +50,9 @@ class VisualCoachingTest {
         val corrected = result.copy(torsoInclinationDeg = 0.0)
         assertEquals(PostureVisualState.WRONG,
             coaching.squat(points, 1000, 1000, corrected, 450).joints.single().state)
-        assertTrue(coaching.squat(points, 1000, 1000, corrected, 700).joints.isEmpty())
+        val recovered = coaching.squat(points, 1000, 1000, corrected, 700)
+        assertTrue(recovered.joints.isEmpty())
+        assertEquals(100, recovered.formScore)
     }
 
     @Test fun shallowSquatSelectsHipAndBodyRelativeDownTarget() {

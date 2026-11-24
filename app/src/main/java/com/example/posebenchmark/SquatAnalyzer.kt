@@ -60,6 +60,8 @@ internal class SquatAnalyzer {
         const val MIN_REP_MS = 700L
         const val MAX_GAP_MS = 350L
         const val VELOCITY_DEAD_ZONE = 0.055
+        const val REP_DEPTH = 0.20
+        const val REP_FLEXION = 55.0
     }
 
     private val history = SignalHistory()
@@ -148,8 +150,11 @@ internal class SquatAnalyzer {
         } else {
             val current = if (selected == 0) left else right
             val other = if (selected == 0) right else left
-            if (other >= VISIBILITY && other > current + 0.15f) switchFrames++ else switchFrames = 0
-            if (switchFrames >= SIDE_SWITCH_FRAMES) {
+            val betweenReps = phase == SquatExercisePhase.NOT_READY || phase == SquatExercisePhase.STANDING
+            if (betweenReps && other >= VISIBILITY && other > current + 0.15f) switchFrames++ else switchFrames = 0
+            val currentUnavailable = current < VISIBILITY && other >= VISIBILITY
+            val previousSideExpired = lastValidMs < 0 || timestampMs - lastValidMs > MAX_GAP_MS
+            if (switchFrames >= SIDE_SWITCH_FRAMES || (currentUnavailable && (betweenReps || previousSideExpired))) {
                 side = 1 - selected
                 switchFrames = 0
                 resetMovement() // A side change invalidates the baseline and pending rep.
@@ -167,9 +172,9 @@ internal class SquatAnalyzer {
         if (legLength < height * 0.06) return invalid(timestampMs)
         val rawHip = (ankle.y() - hip.y()).toDouble() * height / legLength
         val rawKnee = 180.0 - SquatGeometry.angle(hip, knee, ankle, width, height)
-        val torsoDeg = Math.toDegrees(atan2(
+        val torsoDeg = if (isReliable(shoulder)) Math.toDegrees(atan2(
             abs((shoulder.x() - hip.x()).toDouble() * width),
-            abs((shoulder.y() - hip.y()).toDouble() * height)))
+            abs((shoulder.y() - hip.y()).toDouble() * height))) else Double.NaN
         if (!rawHip.isFinite() || !rawKnee.isFinite() || rawHip !in -0.2..1.1 ||
             rawKnee !in 0.0..160.0) return invalid(timestampMs)
 
@@ -190,18 +195,18 @@ internal class SquatAnalyzer {
         lastSampleMs = timestampMs
         completedRep = null
         currentTorsoDeg = torsoDeg
-        if (phase == SquatExercisePhase.STANDING && smoothKnee <= 25.0 &&
+        if (torsoDeg.isFinite() && phase == SquatExercisePhase.STANDING && smoothKnee <= 25.0 &&
             abs(velocity) < 0.09) {
             baselineTorsoDeg = if (baselineTorsoDeg.isNaN()) torsoDeg else
                 baselineTorsoDeg + .03 * (torsoDeg - baselineTorsoDeg)
         }
-        val torsoDeviation = if (baselineTorsoDeg.isFinite())
-            abs(torsoDeg - baselineTorsoDeg) else 0.0
-        if (phase != SquatExercisePhase.NOT_READY)
+        val torsoDeviation = if (torsoDeg.isFinite() && baselineTorsoDeg.isFinite())
+            abs(torsoDeg - baselineTorsoDeg) else Double.NaN
+        if (phase != SquatExercisePhase.NOT_READY && torsoDeviation.isFinite())
             peakTorsoDeviation = max(peakTorsoDeviation, torsoDeviation)
         if (pendingGap) {
             pendingGap = false
-        } else advance(timestampMs, velocity, kneeDelta)
+        } else advance(timestampMs, velocity, kneeDelta, hipMedian, kneeMedian)
         val depth = if (baseline.isFinite()) (baseline - smoothHip).coerceAtLeast(0.0) else 0.0
         val shallow = (phase == SquatExercisePhase.DESCENDING &&
             shallowSinceMs >= 0 && timestampMs - shallowSinceMs >= 150L) ||
@@ -212,7 +217,8 @@ internal class SquatAnalyzer {
             depth, torsoDeviation, torsoDeg, shallow, legLength, timestampMs)
     }
 
-    private fun advance(now: Long, velocity: Double, kneeDelta: Double) {
+    private fun advance(now: Long, velocity: Double, kneeDelta: Double,
+                        hipMedian: Double, kneeMedian: Double) {
         val descent = if (baseline.isFinite()) baseline - smoothHip else 0.0
         when (phase) {
             SquatExercisePhase.NOT_READY -> {
@@ -242,19 +248,26 @@ internal class SquatAnalyzer {
                 }
             }
             SquatExercisePhase.DESCENDING -> {
-                deepest = max(deepest, descent)
-                maxFlexion = max(maxFlexion, smoothKnee)
+                deepest = max(deepest, baseline - hipMedian)
+                maxFlexion = max(maxFlexion, kneeMedian)
                 if (descent < 0.045 && smoothKnee < 28.0) {
                     phase = SquatExercisePhase.STANDING // Aborted shallow movement.
                     downSinceMs = -1L
                 } else {
                     shallowSinceMs = since(descent in .10..<.20 && smoothKnee >= 35.0 &&
                         abs(velocity) < VELOCITY_DEAD_ZONE, now, shallowSinceMs)
-                    bottomSinceMs = since(deepest >= 0.20 && smoothKnee >= 55.0 &&
-                        velocity < VELOCITY_DEAD_ZONE, now, bottomSinceMs)
+                    val rising = velocity < -VELOCITY_DEAD_ZONE && kneeDelta < -0.4
+                    val reachedDepth = deepest >= REP_DEPTH && maxFlexion >= REP_FLEXION
+                    bottomSinceMs = since(reachedDepth && smoothKnee >= REP_FLEXION &&
+                        velocity < VELOCITY_DEAD_ZONE,
+                        now, bottomSinceMs)
                     if (held(bottomSinceMs, now, TRANSITION_HOLD_MS)) {
                         phase = SquatExercisePhase.BOTTOM
                         bottomTimestamp = now
+                    } else if (reachedDepth && rising) {
+                        bottomTimestamp = now
+                        ascentTimestamp = now
+                        phase = SquatExercisePhase.ASCENDING
                     } else if (deepest >= .10 && deepest < .20 &&
                         velocity < -VELOCITY_DEAD_ZONE && kneeDelta < -0.4) {
                         upSinceMs = since(true, now, upSinceMs)
@@ -266,8 +279,8 @@ internal class SquatAnalyzer {
                 }
             }
             SquatExercisePhase.BOTTOM -> {
-                deepest = max(deepest, descent)
-                maxFlexion = max(maxFlexion, smoothKnee)
+                deepest = max(deepest, baseline - hipMedian)
+                maxFlexion = max(maxFlexion, kneeMedian)
                 upSinceMs = since(velocity < -VELOCITY_DEAD_ZONE && kneeDelta < -0.4,
                     now, upSinceMs)
                 if (held(upSinceMs, now, TRANSITION_HOLD_MS)) {
@@ -277,10 +290,11 @@ internal class SquatAnalyzer {
             }
             SquatExercisePhase.ASCENDING -> {
                 maxFlexion = max(maxFlexion, smoothKnee)
-                finishSinceMs = since(descent <= 0.075 && smoothKnee <= 28.0,
+                val returnedToTop = baseline - hipMedian <= 0.075 && kneeMedian <= 28.0
+                finishSinceMs = since(returnedToTop,
                     now, finishSinceMs)
                 if (held(finishSinceMs, now, FINISH_HOLD_MS)) {
-                    if (deepest >= 0.20 && now - startMs >= MIN_REP_MS) {
+                    if (deepest >= REP_DEPTH && maxFlexion >= REP_FLEXION && now - startMs >= MIN_REP_MS) {
                         reps++
                         completedRep = SquatRepMetrics(startMs, now, maxFlexion, deepest,
                             maxTorsoLean = peakTorsoDeviation,
@@ -290,7 +304,7 @@ internal class SquatAnalyzer {
                                 (now - ascentTimestamp) / 1000.0 else null)
                     }
                     phase = SquatExercisePhase.STANDING
-                    baseline = smoothHip
+                    baseline = hipMedian
                     downSinceMs = -1L
                     finishSinceMs = -1L
                 }
@@ -306,23 +320,24 @@ internal class SquatAnalyzer {
 
     private fun quality(points: List<NormalizedLandmark>, offset: Int): Float {
         var minimum = 1f
-        for (index in 0..3) {
-            val landmarkIndex = when (index) { 0 -> 11; 1 -> 23; 2 -> 25; else -> 27 }
-            val p = points[landmarkIndex + offset]
-            val confidence = p.visibility().orElse(0f)
-            if (!confidence.isFinite() || !p.x().isFinite() || !p.y().isFinite() ||
-                p.x() !in 0f..1f || p.y() !in 0f..1f) return 0f
-            minimum = min(minimum, confidence)
+        for (index in 23..27 step 2) {
+            val point = points[index + offset]
+            if (!isReliable(point)) return 0f
+            minimum = min(minimum, point.visibility().orElse(0f))
         }
         return minimum
     }
+
+    private fun isReliable(point: NormalizedLandmark): Boolean =
+        point.x() in 0f..1f && point.y() in 0f..1f &&
+            point.visibility().orElse(0f) in VISIBILITY..1f
 
     private fun invalid(now: Long): SquatExerciseResult {
         onPoseLost(now)
         return SquatExerciseResult(false, SquatExercisePhase.NOT_READY, reps,
             side?.let { if (it == 0) "LEFT" else "RIGHT" }, Double.NaN, Double.NaN,
             Double.NaN, 0.0, baseline.takeIf { it.isFinite() },
-            "Stand upright with shoulder, hip, knee and ankle visible")
+            "Stand upright with hip, knee and ankle visible")
     }
 
     private fun feedback() = when (phase) {

@@ -1,4 +1,4 @@
-﻿package com.example.posebenchmark
+package com.example.posebenchmark
 
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 

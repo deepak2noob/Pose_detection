@@ -69,6 +69,26 @@ class SquatAnalyzerTest {
         assertEquals(0, analyzer.analyze(pose(0f), 720, 1280, time + 50).repCount)
     }
 
+    @Test fun consecutiveSquatsCountWithoutPausingAtTheBottomOrShowingAShoulder() {
+        val analyzer = SquatAnalyzer()
+        var time = 0L
+        fun sample(depth: Float): SquatExerciseResult {
+            time += 70
+            val points = pose(depth).toMutableList()
+            points[11] = point(.5f, .15f, .1f)
+            return analyzer.analyze(points, 480, 640, time)
+        }
+        repeat(6) { sample(0f) }
+        repeat(4) {
+            for (i in 1..11) sample(i / 11f)
+            for (i in 10 downTo 0) sample(i / 11f)
+        }
+        repeat(3) { sample(0f) }
+        val finished = sample(0f)
+        assertEquals(4, finished.repCount)
+        assertTrue(finished.torsoInclinationDeg.isNaN())
+    }
+
     @Test fun partialBendAndStartingAtBottomDoNotCount() {
         val analyzer = SquatAnalyzer()
         var time = 0L

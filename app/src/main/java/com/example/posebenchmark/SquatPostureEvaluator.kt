@@ -24,22 +24,21 @@ class SquatPostureEvaluator {
     }
 
     fun evaluate(points: List<NormalizedLandmark>, width: Int, height: Int,
-                 result: SquatExerciseResult, timeMs: Long): VisualCue? {
+                 result: SquatExerciseResult, timeMs: Long): PostureGuidance {
         if (!result.bodyVisible || width <= 0 || height <= 0) {
             reset()
-            return null
+            return PostureGuidance()
         }
         val side = if (result.selectedSide == "RIGHT") 1 else 0
-        val shoulder = points.getOrNull(11 + side) ?: return null
-        val hip = points.getOrNull(23 + side) ?: return null
-        val knee = points.getOrNull(25 + side) ?: return null
-        val ankle = points.getOrNull(27 + side) ?: return null
-        val confidence = minOf(shoulder.visibility().orElse(0f),
-            hip.visibility().orElse(0f), knee.visibility().orElse(0f),
+        val shoulder = points.getOrNull(11 + side) ?: return PostureGuidance()
+        val hip = points.getOrNull(23 + side) ?: return PostureGuidance()
+        val knee = points.getOrNull(25 + side) ?: return PostureGuidance()
+        val ankle = points.getOrNull(27 + side) ?: return PostureGuidance()
+        val confidence = minOf(hip.visibility().orElse(0f), knee.visibility().orElse(0f),
             ankle.visibility().orElse(0f))
         if (confidence < MIN_VISIBILITY) {
             reset()
-            return null
+            return PostureGuidance()
         }
 
         val depthEvidence = result.shallowBottom &&
@@ -63,10 +62,12 @@ class SquatPostureEvaluator {
             else result.torsoDeviationDeg
         val warning = if (standing) STANDING_TORSO_WARNING_DEG else MOVING_TORSO_WARNING_DEG
         val wrong = if (standing) STANDING_TORSO_WRONG_DEG else MOVING_TORSO_WRONG_DEG
-        val torsoEvidence = (standing || moving) && torsoMeasure.isFinite() &&
-            torsoMeasure >= warning && (standing || result.normalizedDepth > .06)
-        val torsoState = torsoIssue.update(torsoEvidence, timeMs,
-            torsoMeasure >= wrong)
+        val shoulderConfidence = shoulder.visibility().orElse(0f)
+        val torsoAvailable = (standing || (moving && result.normalizedDepth > .06)) &&
+            torsoMeasure.isFinite() && shoulderConfidence >= MIN_VISIBILITY
+        val torsoEvidence = torsoAvailable && torsoMeasure >= warning
+        if (shoulderConfidence < MIN_VISIBILITY) torsoIssue.reset()
+        val torsoState = torsoIssue.update(torsoEvidence, timeMs, torsoMeasure >= wrong)
         val torsoCue = if (torsoState != null) {
             val direction = if (shoulder.x() > hip.x()) CorrectionDirection.LEFT
                 else CorrectionDirection.RIGHT
@@ -75,15 +76,17 @@ class SquatPostureEvaluator {
             val target = if (standing) TargetJointPosition(hip.x(), shoulder.y()) else null
             VisualCue("squat_torso", torsoState, 11 + side,
                 listOf((11 + side) to (23 + side)), direction, target,
-                confidence, timeMs)
+                minOf(confidence, shoulderConfidence), timeMs)
         } else null
 
-        return when {
-            depthCue?.state == PostureVisualState.WRONG -> depthCue
-            torsoCue?.state == PostureVisualState.WRONG -> torsoCue
-            depthCue != null -> depthCue
-            else -> torsoCue
-        }
+        val score = formScore(
+            torsoState ?: PostureVisualState.GOOD.takeIf { torsoAvailable },
+            depthState ?: PostureVisualState.GOOD.takeIf {
+                result.phase == SquatExercisePhase.BOTTOM &&
+                    result.normalizedDepth >= MIN_DEPTH_LEG_LENGTHS
+            }
+        )
+        return postureGuidance(listOfNotNull(depthCue, torsoCue), score)
     }
 
     private class PersistentIssue {

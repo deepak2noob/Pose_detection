@@ -236,8 +236,11 @@ class PushUpExercise {
     // =========================================================
 
     fun analyze(
-        landmarks: List<NormalizedLandmark>
+        landmarks: List<NormalizedLandmark>,
+        frameWidth: Int = 1,
+        frameHeight: Int = 1
     ): PushUpExerciseResult {
+        val aspectRatio = frameWidth.toDouble() / frameHeight
 
         if (
             landmarks.size <=
@@ -396,7 +399,8 @@ class PushUpExercise {
                 calculateAngle(
                     leftShoulder,
                     leftElbow,
-                    leftWrist
+                    leftWrist,
+                    aspectRatio
                 )
 
             } else {
@@ -412,7 +416,8 @@ class PushUpExercise {
                 calculateAngle(
                     rightShoulder,
                     rightElbow,
-                    rightWrist
+                    rightWrist,
+                    aspectRatio
                 )
 
             } else {
@@ -479,7 +484,8 @@ class PushUpExercise {
             calculateAngle(
                 activeShoulder,
                 activeElbow,
-                activeWrist
+                activeWrist,
+                aspectRatio
             )
 
 
@@ -575,7 +581,8 @@ class PushUpExercise {
 
                 calculateShoulderTiltRatio(
                     leftShoulder,
-                    rightShoulder
+                    rightShoulder,
+                    aspectRatio
                 )
 
             } else {
@@ -602,7 +609,8 @@ class PushUpExercise {
                 calculateAngle(
                     activeShoulder,
                     activeHip,
-                    activeAnkle
+                    activeAnkle,
+                    aspectRatio
                 )
 
             } else {
@@ -1450,13 +1458,15 @@ class PushUpExercise {
 
     private fun calculateShoulderTiltRatio(
         leftShoulder: NormalizedLandmark,
-        rightShoulder: NormalizedLandmark
+        rightShoulder: NormalizedLandmark,
+        aspectRatio: Double
     ): Double {
 
         val shoulderWidth =
             distance(
                 leftShoulder,
-                rightShoulder
+                rightShoulder,
+                aspectRatio
             )
 
 
@@ -1488,17 +1498,18 @@ class PushUpExercise {
     private fun calculateAngle(
         a: NormalizedLandmark,
         b: NormalizedLandmark,
-        c: NormalizedLandmark
+        c: NormalizedLandmark,
+        aspectRatio: Double
     ): Double {
 
         val radians =
             atan2(
                 (c.y() - b.y()).toDouble(),
-                (c.x() - b.x()).toDouble()
+                (c.x() - b.x()) * aspectRatio
             ) -
                     atan2(
                         (a.y() - b.y()).toDouble(),
-                        (a.x() - b.x()).toDouble()
+                        (a.x() - b.x()) * aspectRatio
                     )
 
 
@@ -1531,7 +1542,8 @@ class PushUpExercise {
 
     private fun distance(
         a: NormalizedLandmark,
-        b: NormalizedLandmark
+        b: NormalizedLandmark,
+        aspectRatio: Double
     ): Double {
 
         val dx =
@@ -1548,8 +1560,9 @@ class PushUpExercise {
                     ).toDouble()
 
 
+        val scaledDx = dx * aspectRatio
         return sqrt(
-            dx * dx +
+            scaledDx * scaledDx +
                     dy * dy
         )
     }

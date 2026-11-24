@@ -2,7 +2,7 @@ package com.example.posebenchmark
 
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 
-/** One observable correction. The renderer only shows the highest-priority cue. */
+/** One observable correction. */
 data class VisualCue(
     val id: String,
     val state: PostureVisualState,
@@ -12,6 +12,14 @@ data class VisualCue(
     val target: TargetJointPosition? = null,
     val confidence: Float,
     val timestampMs: Long
+)
+
+internal fun postureGuidance(cues: List<VisualCue>, score: Int?) = PostureGuidance(
+    joints = cues.map { JointCorrection(it.joint, it.state, it.direction, it.target) },
+    connections = cues.flatMap { cue ->
+        cue.connections.map { ConnectionCorrection(it.first, it.second, cue.state) }
+    },
+    formScore = score
 )
 
 /** Provisional V1 rules. A camera view cannot establish all aspects of exercise form. */
@@ -34,18 +42,15 @@ class VisualCoaching {
 
     fun squat(points: List<NormalizedLandmark>, width: Int, height: Int,
               result: SquatExerciseResult, timestampMs: Long): PostureGuidance {
-        val cue = squatEvaluator.evaluate(points, width, height, result, timestampMs)
-        return cue?.let(::guidance) ?: PostureGuidance()
+        return squatEvaluator.evaluate(points, width, height, result, timestampMs)
     }
 
     fun pushUp(points: List<NormalizedLandmark>, visual: PushUpAnalysis,
                result: PushUpExerciseResult, timestampMs: Long): PostureGuidance {
-        if (visual.trackingState != ExerciseTrackingState.READY || !result.bodyVisible) {
-            reset()
-            return PostureGuidance()
-        }
         val candidates = ArrayList<VisualCue>()
         val hipJoint = visual.guidance.joints.firstOrNull()
+            ?.takeIf { visual.trackingState == ExerciseTrackingState.READY }
+        var hipState: PostureVisualState? = null
         if (hipJoint != null) {
             pushUpHipFrames = if (hipJoint.state == PostureVisualState.WRONG)
                 pushUpHipFrames + 1 else 0
@@ -53,20 +58,22 @@ class VisualCoaching {
                 pushUpHipFrames < CONFIRM_FRAMES) PostureVisualState.WARNING else hipJoint.state
             val hip = points.getOrNull(hipJoint.landmarkIndex)
             val confidence = hip?.visibility()?.orElse(0f) ?: 0f
-            if (confidence >= 0.6f) candidates += VisualCue("hip_line", state,
+            if (confidence >= 0.6f) hipState = state
+            if (confidence >= 0.6f && state != PostureVisualState.GOOD) candidates += VisualCue("hip_line", state,
                 hipJoint.landmarkIndex,
                 visual.guidance.connections.map { it.startIndex to it.endIndex },
-                if (state == PostureVisualState.GOOD) null else hipJoint.direction,
-                if (state == PostureVisualState.GOOD) null else hipJoint.target,
+                hipJoint.direction,
+                hipJoint.target,
                 confidence, timestampMs)
-        }
+        } else pushUpHipFrames = 0
 
         val offset = if (result.activeSide == PushUpSide.RIGHT) 1 else 0
         val elbow = points.getOrNull(13 + offset)
         val confidence = elbow?.visibility()?.orElse(0f) ?: 0f
-        val elbowRuleAvailable = result.phase == PushUpPhase.TOP &&
+        val elbowRuleAvailable = result.bodyVisible && result.phase == PushUpPhase.TOP &&
             result.activeSide != null && confidence >= 0.6f &&
             result.averageElbowAngle.isFinite()
+        var elbowState: PostureVisualState? = null
         if (elbowRuleAvailable) {
             val angle = result.averageElbowAngle
             pushUpElbowFrames = if (angle < PUSH_UP_TOP_ELBOW_WRONG_DEG)
@@ -76,20 +83,13 @@ class VisualCoaching {
                 angle < PUSH_UP_TOP_ELBOW_WARNING_DEG -> PostureVisualState.WARNING
                 else -> PostureVisualState.GOOD
             }
+            elbowState = state
             if (state != PostureVisualState.GOOD) candidates += VisualCue("top_elbow", state,
                 13 + offset, listOf((11 + offset) to (13 + offset),
                     (13 + offset) to (15 + offset)), confidence = confidence,
                 timestampMs = timestampMs)
         } else pushUpElbowFrames = 0
 
-        val primary = candidates.firstOrNull { it.state == PostureVisualState.WRONG }
-            ?: candidates.firstOrNull { it.state == PostureVisualState.WARNING }
-            ?: candidates.firstOrNull()
-        return primary?.let(::guidance) ?: PostureGuidance()
+        return postureGuidance(candidates, formScore(hipState, elbowState))
     }
-
-    private fun guidance(cue: VisualCue) = PostureGuidance(
-        joints = listOf(JointCorrection(cue.joint, cue.state, cue.direction, cue.target)),
-        connections = cue.connections.map { ConnectionCorrection(it.first, it.second, cue.state) }
-    )
 }
