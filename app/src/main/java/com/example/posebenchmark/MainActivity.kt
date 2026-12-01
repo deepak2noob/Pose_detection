@@ -308,8 +308,8 @@ class MainActivity : ComponentActivity() {
         )
 
         guideOverlay = ExerciseGuideOverlay(this)
-        cameraStage.addView(guideOverlay, FrameLayout.LayoutParams(-2, -2,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = uiDp(12) })
+        cameraStage.addView(guideOverlay, FrameLayout.LayoutParams(-1, -2,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { setMargins(uiDp(10), uiDp(12), uiDp(10), 0) })
         guideOverlay.show(currentProfile(),
             SetupDisplay())
 
@@ -889,7 +889,7 @@ class MainActivity : ComponentActivity() {
         }
         synchronized(frameGeometry) { frameGeometry.clear() }
         lastPoseUiMs = 0
-        guideOverlay.show(currentProfile(), SetupDisplay())
+        guideOverlay.reset(currentProfile())
         updatePoseMetrics(null, null, null)
         showTrackingPrompt("Looking for you...")
         startCamera()

@@ -42,7 +42,7 @@ class ExerciseSetupTest {
         assertTrue(setup.missingParts.isEmpty())
     }
 
-    @Test fun followsEitherSideAndNeverReopensTheGuideAfterLoss() {
+    @Test fun keepsPersonLockAfterLossAndResumesOnEitherSide() {
         val controller = ExerciseSetupController()
         val pose = squatPose()
         assertTrue(controller.update(ExerciseProfile.SQUAT, pose, 0).canScore)
@@ -64,7 +64,7 @@ class ExerciseSetupTest {
         assertFalse(controller.update(ExerciseProfile.SQUAT, null, 750).placementLocked)
     }
 
-    @Test fun partialPoseLocksTheGuideAndNamesPersistentMissingJoints() {
+    @Test fun partialPoseLocksTrackingAndNamesPersistentMissingJoints() {
         val controller = ExerciseSetupController()
         val pose = squatPose().also { it[27] = point(.5f, 1.03f) }
         val partial = controller.update(ExerciseProfile.SQUAT, pose, 0)
@@ -85,10 +85,50 @@ class ExerciseSetupTest {
             it[27] = point(1.10f, .5f)
             it[25] = point(.68f, .48f)
         }
-        assertTrue(controller.update(ExerciseProfile.PUSH_UP, pose, 0).canScore)
+        val setup = controller.update(ExerciseProfile.PUSH_UP, pose, 0)
+        assertTrue(setup.canScore)
+        assertFalse(setup.coachingLandmarksVisible)
+        assertEquals(listOf(TrackingBodyPart.ANKLE), setup.missingCoachingParts)
         pose[15] = point(.22f, .72f, .1f)
         assertFalse(controller.update(ExerciseProfile.PUSH_UP, pose, 100).canScore)
         assertEquals(listOf(TrackingBodyPart.WRIST),
             controller.update(ExerciseProfile.PUSH_UP, pose, 650).missingParts)
+    }
+
+    @Test fun squatSetupNamesMissingFootLandmarksWhileRepTrackingIsAvailable() {
+        val controller = ExerciseSetupController()
+        val pose = squatPose()
+        val setup = controller.update(ExerciseProfile.SQUAT, pose, 0)
+        assertTrue(setup.canScore)
+        assertFalse(setup.coachingLandmarksVisible)
+        assertEquals(listOf(TrackingBodyPart.HEEL, TrackingBodyPart.TOE), setup.missingCoachingParts)
+        pose[29] = point(.46f, .93f)
+        pose[31] = point(.56f, .94f)
+        assertTrue(controller.update(ExerciseProfile.SQUAT, pose, 50).coachingLandmarksVisible)
+    }
+
+    @Test fun deadliftSetupChecksTheSharedNoseLandmarkFromTheRightSide() {
+        val controller = ExerciseSetupController()
+        val pose = MutableList(33) { point(0f, 0f, 0f) }
+        for (index in listOf(8, 12, 24)) pose[index] = point(.55f, .5f)
+        val setup = controller.update(ExerciseProfile.DEADLIFT, pose, 0)
+        assertTrue(setup.canScore)
+        assertEquals(listOf(TrackingBodyPart.NOSE), setup.missingCoachingParts)
+        pose[0] = point(.6f, .25f)
+        assertTrue(controller.update(ExerciseProfile.DEADLIFT, pose, 50).coachingLandmarksVisible)
+    }
+
+    @Test fun benchSetupWaitsForBothArmsAndBothHips() {
+        val controller = ExerciseSetupController()
+        val pose = pushUpPose()
+        val setup = controller.update(ExerciseProfile.BENCH_PRESS, pose, 0)
+        assertFalse(setup.canScore)
+        assertFalse(setup.coachingLandmarksVisible)
+        assertEquals(listOf(TrackingBodyPart.SHOULDER, TrackingBodyPart.ELBOW, TrackingBodyPart.WRIST,
+            TrackingBodyPart.HIP), setup.missingCoachingParts)
+        for (index in listOf(11, 13, 15, 23)) pose[index + 1] = point(.7f, pose[index].y())
+        val framed = controller.update(ExerciseProfile.BENCH_PRESS, pose, 50)
+        assertTrue(framed.canScore)
+        assertTrue(framed.coachingLandmarksVisible)
     }
 }

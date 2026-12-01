@@ -3,6 +3,7 @@ package com.example.posebenchmark
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 
 enum class TrackingBodyPart(val label: String, vararg val landmarks: Int) {
+    NOSE("nose", 0),
     EAR("ear", 7),
     SHOULDER("shoulder", 11),
     ELBOW("elbow", 13),
@@ -10,29 +11,32 @@ enum class TrackingBodyPart(val label: String, vararg val landmarks: Int) {
     HIP("hip", 23),
     KNEE("knee", 25),
     ANKLE("ankle", 27),
-    LOWER_LEG("knee or ankle", 25, 27)
+    LOWER_LEG("knee or ankle", 25, 27),
+    HEEL("heel", 29),
+    TOE("toes", 31)
 }
 
 data class ExerciseProfile(
     val exercise: ExerciseType,
     val requiredParts: List<TrackingBodyPart>,
-    val requiresBothSides: Boolean = false
+    val requiresBothSides: Boolean = false,
+    val coachingParts: List<TrackingBodyPart> = requiredParts
 ) {
     companion object {
-        val SQUAT = ExerciseProfile(ExerciseType.SQUAT, listOf(
-            TrackingBodyPart.HIP, TrackingBodyPart.KNEE, TrackingBodyPart.ANKLE
-        ))
-        val PUSH_UP = ExerciseProfile(ExerciseType.PUSH_UP, listOf(
-            TrackingBodyPart.SHOULDER, TrackingBodyPart.ELBOW, TrackingBodyPart.WRIST,
-            TrackingBodyPart.HIP, TrackingBodyPart.LOWER_LEG
-        ))
-        val DEADLIFT = ExerciseProfile(ExerciseType.DEADLIFT, listOf(
+        private val squatTracking = listOf(TrackingBodyPart.HIP, TrackingBodyPart.KNEE, TrackingBodyPart.ANKLE)
+        val SQUAT = ExerciseProfile(ExerciseType.SQUAT, squatTracking,
+            coachingParts = listOf(TrackingBodyPart.SHOULDER) + squatTracking +
+                listOf(TrackingBodyPart.HEEL, TrackingBodyPart.TOE))
+        private val pushUpUpperBody = listOf(TrackingBodyPart.SHOULDER, TrackingBodyPart.ELBOW,
+            TrackingBodyPart.WRIST, TrackingBodyPart.HIP)
+        val PUSH_UP = ExerciseProfile(ExerciseType.PUSH_UP, pushUpUpperBody + TrackingBodyPart.LOWER_LEG,
+            coachingParts = pushUpUpperBody + TrackingBodyPart.ANKLE)
+        private val deadliftTracking = listOf(
             TrackingBodyPart.EAR, TrackingBodyPart.SHOULDER, TrackingBodyPart.HIP
-        ))
-        val BENCH_PRESS = ExerciseProfile(ExerciseType.BENCH_PRESS, listOf(
-            TrackingBodyPart.SHOULDER, TrackingBodyPart.ELBOW, TrackingBodyPart.WRIST,
-            TrackingBodyPart.HIP
-        ), requiresBothSides = true)
+        )
+        val DEADLIFT = ExerciseProfile(ExerciseType.DEADLIFT, deadliftTracking,
+            coachingParts = listOf(TrackingBodyPart.NOSE) + deadliftTracking)
+        val BENCH_PRESS = ExerciseProfile(ExerciseType.BENCH_PRESS, pushUpUpperBody, requiresBothSides = true)
 
         fun forExercise(exercise: ExerciseType) = when (exercise) {
             ExerciseType.SQUAT -> SQUAT
@@ -48,22 +52,25 @@ data class SetupDisplay(
     val canScore: Boolean = false,
     val missingParts: List<TrackingBodyPart> = emptyList(),
     val personLost: Boolean = false,
-    val requiresBothSides: Boolean = false
+    val requiresBothSides: Boolean = false,
+    val coachingLandmarksVisible: Boolean = false,
+    val missingCoachingParts: List<TrackingBodyPart> = emptyList()
 ) {
     fun trackingMessage(): String {
         if (personLost) return "Camera cannot see you"
         if (missingParts.isNotEmpty()) {
-            val parts = missingParts.map { it.label }
-            val names = if (parts.size == 1) parts.single()
-                else parts.dropLast(1).joinToString(", ") + " and " + parts.last()
             val sides = if (requiresBothSides) "on both sides" else "on one side"
-            return "Show your $names $sides"
+            return "Show your ${missingParts.visiblePartNames()} $sides"
         }
         return if (placementLocked) "Tracking your movement" else "Looking for you..."
     }
 }
 
-/** Person lock controls the guide. Landmark coverage controls exercise scoring. */
+internal fun List<TrackingBodyPart>.visiblePartNames(): String =
+    if (size <= 1) firstOrNull()?.label.orEmpty()
+    else dropLast(1).joinToString(", ") { it.label } + " and " + last().label
+
+/** Tracks minimum scoring coverage and coverage for the setup guide separately. */
 class ExerciseSetupController {
     companion object {
         const val MISSING_PROMPT_DELAY_MS = 500L
@@ -96,13 +103,9 @@ class ExerciseSetupController {
     fun update(profile: ExerciseProfile, points: List<NormalizedLandmark>?, nowMs: Long): SetupDisplay {
         if (nowMs <= lastTimestamp) return display
         lastTimestamp = nowMs
-        val leftMissing = missingParts(profile, points, 0)
-        val rightMissing = missingParts(profile, points, 1)
-        val missing = when {
-            profile.requiresBothSides -> (leftMissing + rightMissing).distinct()
-            leftMissing.size <= rightMissing.size -> leftMissing
-            else -> rightMissing
-        }
+        val missing = missingParts(profile.requiredParts, points, profile.requiresBothSides)
+        val missingForCoaching = if (profile.coachingParts == profile.requiredParts) missing
+            else missingParts(profile.coachingParts, points, profile.requiresBothSides)
         val canScore = missing.isEmpty()
         val visibleCount = BODY_LANDMARKS.count { visible(points, it) }
         val locked = display.placementLocked || visibleCount >= 2
@@ -119,13 +122,27 @@ class ExerciseSetupController {
             canScore = canScore,
             missingParts = if (showPrompt && personVisible) missing else emptyList(),
             personLost = showPrompt && locked && !personVisible,
-            requiresBothSides = profile.requiresBothSides
+            requiresBothSides = profile.requiresBothSides,
+            coachingLandmarksVisible = canScore && missingForCoaching.isEmpty(),
+            missingCoachingParts = if (personVisible) missingForCoaching else emptyList()
         )
         return display
     }
 
-    private fun missingParts(profile: ExerciseProfile, points: List<NormalizedLandmark>?, side: Int) =
-        profile.requiredParts.filter { part -> part.landmarks.none { visible(points, it + side) } }
+    private fun missingParts(parts: List<TrackingBodyPart>, points: List<NormalizedLandmark>?,
+                             bothSides: Boolean): List<TrackingBodyPart> {
+        fun missingOnSide(side: Int) = parts.filter { part ->
+            val offset = if (part == TrackingBodyPart.NOSE) 0 else side
+            part.landmarks.none { visible(points, it + offset) }
+        }
+        val left = missingOnSide(0)
+        val right = missingOnSide(1)
+        return when {
+            bothSides -> parts.filter { it in left || it in right }
+            left.size <= right.size -> left
+            else -> right
+        }
+    }
 
     private fun visible(points: List<NormalizedLandmark>?, index: Int): Boolean {
         val point = points?.getOrNull(index) ?: return false

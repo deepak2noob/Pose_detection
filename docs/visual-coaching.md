@@ -12,9 +12,11 @@ The concerns remain separate:
 
 `ExerciseProfile` declares the body parts needed for each exercise. Squat counting requires a visible hip, knee and ankle on either side. Torso coaching also needs the shoulder. Push-up requires a shoulder, elbow, hand, hip and either a knee or an ankle on one side.
 
-## Automatic person lock
+## Camera setup cards
 
-The exercise guide disappears as soon as the detector has two reliable body landmarks anywhere in the frame. The guide stays hidden for that exercise and camera even if the person leaves the frame. The skeleton continues to show visible joints. Exercise scoring requires the complete set of landmarks on either side, and the HUD names the missing parts after 500 ms of persistent loss. Recovery resumes automatically when enough landmarks return.
+Each exercise opens a setup card with a camera angle, a starting pose diagram, and the joints the camera needs to see. The card names missing joints when the camera can see part of the body. It can be hidden or reopened with the Setup button and folds away automatically once full coaching coverage is stable and the card has had time to display.
+
+Minimum coverage still controls scoring. For example, squat rep counting can work with the hip, knee and ankle visible on one side, while the setup card also checks for a shoulder, heel and toes so torso and heel coaching can work. Bench press needs joints on both sides. The HUD names missing scoring landmarks after 500 ms of persistent loss.
 
 ## Temporal pose and squat analysis
 
@@ -66,7 +68,7 @@ Use a rear camera in landscape or portrait with the full side silhouette visible
 |---|---|
 | Person near the frame edge or changing distance | The guide stays hidden and scoring continues while the necessary joints remain reliable. |
 | Persistent loss of a required joint | The HUD names the missing part after 500 ms. Visible joints remain on screen. |
-| Initial detection | Two reliable body landmarks dismiss the guide. |
+| Initial detection | The setup card lists any missing coaching landmarks and collapses after the full set is visible and stable. |
 | Brief confidence loss | The HUD suppresses missing-part prompts during the grace period. |
 | Longer loss | The HUD indicates that the camera has lost the person. The guide stays hidden. |
 | Stand still for 10 s | Stable baseline and zero reps. |
