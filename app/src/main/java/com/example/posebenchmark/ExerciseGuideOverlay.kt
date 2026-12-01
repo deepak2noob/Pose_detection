@@ -18,8 +18,12 @@ class ExerciseGuideOverlay(context: Context) : TextView(context) {
     }
 
     fun show(profile: ExerciseProfile, display: SetupDisplay) {
-        val hint = if (profile.exercise == CoachingExercise.SQUAT)
-            "Stand sideways with your feet in view" else "Start in a high plank"
+        val hint = when (profile.exercise) {
+            ExerciseType.SQUAT -> "Stand sideways with your feet in view"
+            ExerciseType.PUSH_UP -> "Start in a high plank"
+            ExerciseType.DEADLIFT -> "Stand sideways with your head, back and hips in view"
+            ExerciseType.BENCH_PRESS -> "Lie on the bench with both arms and hips in view"
+        }
         if (text != hint) text = hint
         visibility = if (display.placementLocked) View.GONE else View.VISIBLE
     }

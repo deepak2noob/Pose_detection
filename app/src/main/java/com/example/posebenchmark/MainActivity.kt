@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -40,6 +41,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnLayout
 
 import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.framework.image.ByteBufferExtractor
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
@@ -50,6 +52,7 @@ import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 
 class MainActivity : ComponentActivity() {
@@ -58,19 +61,13 @@ class MainActivity : ComponentActivity() {
     // EXERCISE MODE
     // =========================================================
 
-    private enum class ExerciseMode {
-        SQUAT,
-        PUSH_UP
-    }
-
-
     /*
      * Volatile because the selector is changed on the UI thread,
      * while pose results may arrive on another thread.
      */
     @Volatile
     private var selectedExercise =
-        ExerciseMode.SQUAT
+        ExerciseType.SQUAT
 
 
     /*
@@ -103,10 +100,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var feedbackCardText: TextView
     private lateinit var poseMetricValues: List<TextView>
     private lateinit var workoutHudContainer: LinearLayout
+    private lateinit var workoutHudScroll: ScrollView
 
-    private lateinit var squatButton: Button
-
-    private lateinit var pushUpButton: Button
+    private lateinit var benchSafetyText: TextView
+    private val exerciseTabs = mutableMapOf<ExerciseType, Button>()
     private lateinit var nextSetButton: Button
     private var workoutSession: WorkoutSessionManager? = null
     private var workoutResultsOpened = false
@@ -123,6 +120,9 @@ class MainActivity : ComponentActivity() {
     private val pushUpExercise =
         PushUpExercise()
     private val visualCoaching = VisualCoaching()
+    private val deadliftCoaching = DeadliftCoaching()
+    private val benchPressCoaching = BenchPressCoaching()
+    private var lastLiftReps = 0
     private var lastSquatReps = 0
     private var lastPushUpReps = 0
     private var pushUpRepStartMs = -1L
@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var cameraExecutor: ExecutorService
 
     private var poseLandmarker: PoseLandmarker? = null
+    private var outputBackMask: Boolean? = null
     private val pushUpAnalyzer = PushUpAnalyzer()
 
 
@@ -150,7 +151,8 @@ class MainActivity : ComponentActivity() {
     // =========================================================
 
     private data class SubmittedFrame(val camera: WorkoutCamera, val submitMs: Long,
-                                      val padding: CameraFramePadding, val image: Bitmap)
+                                      val padding: CameraFramePadding, val image: Bitmap,
+                                      val session: Long)
     private val frameGeometry = LinkedHashMap<Long, SubmittedFrame>()
     @Volatile private var cameraBinding = 0L
     // Accessed by the camera analysis executor.
@@ -168,7 +170,7 @@ class MainActivity : ComponentActivity() {
                 SystemClock.elapsedRealtime() - lastPoseUiMs > 800) {
                 lastPoseUiMs = 0
                 val setup = synchronized(exerciseLock) {
-                    visualCoaching.reset()
+                    resetCoaching()
                     poseTemporalFilter.reset()
                     squatExercise.onPoseLost(SystemClock.uptimeMillis())
                     pushUpExercise.onPoseLost()
@@ -244,14 +246,10 @@ class MainActivity : ComponentActivity() {
         )
 
         val requestedExercise = intent.getStringExtra(EXTRA_WORKOUT_EXERCISE)
-        if (requestedExercise == ExerciseType.SQUAT.name ||
-            requestedExercise == ExerciseType.PUSH_UP.name) {
+        ExerciseType.entries.firstOrNull { it.name == requestedExercise }?.let { exercise ->
             val sets = intent.getIntExtra(EXTRA_WORKOUT_SETS, 3).coerceIn(1, 20)
             val reps = intent.getIntExtra(EXTRA_WORKOUT_REPS, 10).coerceIn(1, 100)
-            val exercise = if (requestedExercise == ExerciseType.PUSH_UP.name)
-                ExerciseType.PUSH_UP else ExerciseType.SQUAT
-            selectedExercise = if (exercise == ExerciseType.PUSH_UP)
-                ExerciseMode.PUSH_UP else ExerciseMode.SQUAT
+            selectedExercise = exercise
             workoutSession = WorkoutSessionManager(WorkoutExercise(exercise, sets, reps))
             workoutSession!!.start(SystemClock.uptimeMillis())
         }
@@ -407,10 +405,11 @@ class MainActivity : ComponentActivity() {
                 setPadding(uiDp(3), uiDp(3), uiDp(3), uiDp(3))
                 background = WorkoutUi.surface(this@MainActivity, WorkoutUi.BG, 15)
             }
-            squatButton = exerciseTab("Squat", ExerciseMode.SQUAT)
-            pushUpButton = exerciseTab("Push-up", ExerciseMode.PUSH_UP)
-            selector.addView(squatButton, LinearLayout.LayoutParams(0, uiDp(48), 1f))
-            selector.addView(pushUpButton, LinearLayout.LayoutParams(0, uiDp(48), 1f))
+            ExerciseType.entries.forEach { exercise ->
+                val tab = exerciseTab(exercise)
+                exerciseTabs[exercise] = tab
+                selector.addView(tab, LinearLayout.LayoutParams(0, uiDp(48), 1f))
+            }
             toolbar.addView(selector, center)
         } else {
             toolbar.addView(cameraLabel(16f, Color.WHITE).apply { text = "Workout" }, center)
@@ -436,7 +435,7 @@ class MainActivity : ComponentActivity() {
         val summary = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         exerciseTitleText = cameraLabel(16f, WorkoutUi.ACCENT).apply {
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            text = if (selectedExercise == ExerciseMode.SQUAT) "Squat" else "Push-up"
+            text = selectedExercise.label
         }
         summary.addView(exerciseTitleText, LinearLayout.LayoutParams(0, -2, 1f))
         repCountText = cameraLabel(32f, Color.WHITE).apply { text = "0" }
@@ -456,6 +455,13 @@ class MainActivity : ComponentActivity() {
             topMargin = uiDp(8)
         })
         showTrackingPrompt("Looking for you...")
+        benchSafetyText = cameraLabel(12f, WorkoutUi.MUTED).apply {
+            text = BenchPressCoaching.SAFETY
+            gravity = Gravity.START
+            setPadding(uiDp(4), uiDp(6), uiDp(4), 0)
+            visibility = if (selectedExercise == ExerciseType.BENCH_PRESS) View.VISIBLE else View.GONE
+        }
+        workoutHudContainer.addView(benchSafetyText, LinearLayout.LayoutParams(-1, -2))
 
         val metrics = LinearLayout(this).apply {
             background = WorkoutUi.surface(this@MainActivity, WorkoutUi.BG, 12)
@@ -478,7 +484,10 @@ class MainActivity : ComponentActivity() {
             topMargin = uiDp(8)
         })
         updatePoseMetrics(null, null, null)
-        root.addView(workoutHudContainer, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+        workoutHudScroll = ScrollView(this).apply {
+            addView(workoutHudContainer, FrameLayout.LayoutParams(-1, -2))
+        }
+        root.addView(workoutHudScroll, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
             setMargins(uiDp(14), 0, uiDp(14), uiDp(12))
         })
         nextSetButton = Button(this).apply {
@@ -493,6 +502,7 @@ class MainActivity : ComponentActivity() {
                     if (workoutSession?.state == WorkoutSessionState.SET_COMPLETE) {
                         squatExercise.resetSession()
                         pushUpExercise.resetSession()
+                        resetCoaching()
                         pushUpRepStartMs = -1L
                         pushUpRepMinElbow = Double.POSITIVE_INFINITY
                         workoutSession!!.startNextSet(SystemClock.uptimeMillis())
@@ -507,7 +517,7 @@ class MainActivity : ComponentActivity() {
             if (resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) {
                 val params = cameraStage.layoutParams as FrameLayout.LayoutParams
                 val top = toolbar.bottom - root.paddingTop + uiDp(4)
-                val bottom = root.height - root.paddingBottom - workoutHudContainer.top + uiDp(4)
+                val bottom = root.height - root.paddingBottom - workoutHudScroll.top + uiDp(4)
                 if (toolbar.height > 0 && workoutHudContainer.height > 0 &&
                     (params.topMargin != top || params.bottomMargin != bottom)) {
                     params.topMargin = top
@@ -517,7 +527,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         toolbar.addOnLayoutChangeListener(fitPortraitPreview)
-        workoutHudContainer.addOnLayoutChangeListener(fitPortraitPreview)
+        workoutHudScroll.addOnLayoutChangeListener(fitPortraitPreview)
 
         setContentView(
             root
@@ -543,7 +553,7 @@ class MainActivity : ComponentActivity() {
 
         cameraExecutor.execute {
 
-            setupPoseLandmarker()
+            setupPoseLandmarker(selectedExercise == ExerciseType.DEADLIFT)
         }
 
 
@@ -575,7 +585,7 @@ class MainActivity : ComponentActivity() {
     // =========================================================
 
     private fun selectExercise(
-        newExercise: ExerciseMode
+        newExercise: ExerciseType
     ) {
 
         if (
@@ -603,11 +613,12 @@ class MainActivity : ComponentActivity() {
             pushUpExercise.resetSession()
             lastSquatReps = 0
             lastPushUpReps = 0
+            lastLiftReps = 0
             pushUpRepStartMs = -1L
             pushUpRepMinElbow = Double.POSITIVE_INFINITY
 
             setupController.reset()
-            visualCoaching.reset()
+            resetCoaching()
             poseTemporalFilter.reset()
 
 
@@ -625,6 +636,7 @@ class MainActivity : ComponentActivity() {
         guideOverlay.show(currentProfile(),
             SetupDisplay())
         updatePoseMetrics(null, null, null)
+        benchSafetyText.visibility = if (newExercise == ExerciseType.BENCH_PRESS) View.VISIBLE else View.GONE
         showTrackingPrompt("Looking for you...")
         updateSelectorUi()
         updateExerciseOrientation()
@@ -634,7 +646,7 @@ class MainActivity : ComponentActivity() {
             Color.WHITE
         )
 
-        val exName = if (newExercise == ExerciseMode.SQUAT) "Squat" else "Push-up"
+        val exName = newExercise.label
         exerciseText.text = "$exName   0 reps"
         if (::exerciseTitleText.isInitialized) {
             exerciseTitleText.text = exName
@@ -648,12 +660,16 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun currentProfile(): ExerciseProfile = ExerciseProfile.forExercise(
-        if (selectedExercise == ExerciseMode.SQUAT) CoachingExercise.SQUAT else CoachingExercise.PUSH_UP
-    )
+    private fun currentProfile(): ExerciseProfile = ExerciseProfile.forExercise(selectedExercise)
+
+    private fun resetCoaching() {
+        visualCoaching.reset()
+        deadliftCoaching.reset()
+        benchPressCoaching.reset()
+    }
 
     private fun updateExerciseOrientation() {
-        val orientation = if (selectedExercise == ExerciseMode.PUSH_UP)
+        val orientation = if (selectedExercise == ExerciseType.PUSH_UP || selectedExercise == ExerciseType.BENCH_PRESS)
             ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         if (requestedOrientation != orientation) requestedOrientation = orientation
     }
@@ -661,8 +677,8 @@ class MainActivity : ComponentActivity() {
     private fun updateCameraLayout(configuration: Configuration) {
         val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val hudWidth = if (landscape) uiDp(216) else ViewGroup.LayoutParams.MATCH_PARENT
-        workoutHudContainer.layoutParams = FrameLayout.LayoutParams(hudWidth, -2,
-            if (landscape) Gravity.END or Gravity.CENTER_VERTICAL else Gravity.BOTTOM).apply {
+        workoutHudScroll.layoutParams = FrameLayout.LayoutParams(hudWidth, -2,
+            if (landscape) Gravity.END or Gravity.TOP else Gravity.BOTTOM).apply {
             setMargins(uiDp(14), if (landscape) uiDp(72) else 0, uiDp(14), uiDp(12))
         }
         cameraStage.layoutParams = FrameLayout.LayoutParams(-1, -1).apply {
@@ -670,7 +686,7 @@ class MainActivity : ComponentActivity() {
             if (landscape) {
                 rightMargin = uiDp(244)
             } else {
-                bottomMargin = workoutHudContainer.height + uiDp(16)
+                bottomMargin = workoutHudScroll.height + uiDp(16)
             }
         }
     }
@@ -683,7 +699,7 @@ class MainActivity : ComponentActivity() {
         synchronized(exerciseLock) {
             exerciseSession++
             poseTemporalFilter.reset()
-            visualCoaching.reset()
+            resetCoaching()
             squatExercise.onPoseLost(SystemClock.uptimeMillis())
             pushUpExercise.onPoseLost()
         }
@@ -706,8 +722,8 @@ class MainActivity : ComponentActivity() {
         typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
     }
 
-    private fun exerciseTab(title: String, exercise: ExerciseMode) = Button(this).apply {
-        text = title
+    private fun exerciseTab(exercise: ExerciseType) = Button(this).apply {
+        text = exercise.label
         isAllCaps = false
         textSize = 14f
         minimumWidth = 0
@@ -718,9 +734,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateSelectorUi() {
-        if (!::squatButton.isInitialized) return
-        val squatSelected = selectedExercise == ExerciseMode.SQUAT
-        listOf(squatButton to squatSelected, pushUpButton to !squatSelected).forEach { (tab, selected) ->
+        exerciseTabs.forEach { (exercise, tab) ->
+            val selected = exercise == selectedExercise
             tab.isSelected = selected
             tab.setTextColor(if (selected) WorkoutUi.BG else WorkoutUi.MUTED)
             tab.background = WorkoutUi.control(this, if (selected) WorkoutUi.ACCENT else WorkoutUi.BG, 11)
@@ -732,7 +747,11 @@ class MainActivity : ComponentActivity() {
     // MEDIAPIPE SETUP
     // =========================================================
 
-    private fun setupPoseLandmarker() {
+    // Camera analysis runs on a single executor. Only deadlift needs a person mask.
+    private fun setupPoseLandmarker(backMask: Boolean) {
+        outputBackMask = backMask
+        poseLandmarker?.close()
+        poseLandmarker = null
 
         try {
 
@@ -781,12 +800,15 @@ class MainActivity : ComponentActivity() {
                     .setRunningMode(
                         RunningMode.LIVE_STREAM
                     )
+                    .setOutputSegmentationMasks(backMask)
 
                     .setResultListener { result, _ ->
 
-                        onPoseResult(
-                            result
-                        )
+                        try {
+                            onPoseResult(result)
+                        } finally {
+                            result.segmentationMasks().orElse(emptyList()).forEach { it.close() }
+                        }
                     }
 
                     .setErrorListener { error ->
@@ -858,7 +880,7 @@ class MainActivity : ComponentActivity() {
         synchronized(exerciseLock) {
             exerciseSession++
             setupController.reset()
-            visualCoaching.reset()
+            resetCoaching()
             poseTemporalFilter.reset()
             squatExercise.onPoseLost(SystemClock.uptimeMillis())
             pushUpExercise.onPoseLost()
@@ -997,6 +1019,9 @@ cameraProvider.bindToLifecycle(
     ) {
 
         val frameStartMs = SystemClock.uptimeMillis()
+        val session = exerciseSession
+        val backMask = selectedExercise == ExerciseType.DEADLIFT
+        if (binding == cameraBinding && outputBackMask != backMask) setupPoseLandmarker(backMask)
         val landmarker =
             poseLandmarker
 
@@ -1114,12 +1139,12 @@ cameraProvider.bindToLifecycle(
         // -------------------------------------------------
 
         val frameTime = synchronized(frameGeometry) {
-            if (binding != cameraBinding) return
+            if (binding != cameraBinding || session != exerciseSession) return
             val timestamp = maxOf(frameStartMs, lastFrameTimestamp + 1)
             lastFrameTimestamp = timestamp
             frameGeometry[timestamp] = SubmittedFrame(
                 WorkoutCamera(isFrontCamera, rotatedBitmap.width, rotatedBitmap.height),
-                SystemClock.uptimeMillis(), padding, rotatedBitmap
+                SystemClock.uptimeMillis(), padding, rotatedBitmap, session
             )
             while (frameGeometry.size > 12) frameGeometry.remove(frameGeometry.keys.first())
             timestamp
@@ -1206,6 +1231,7 @@ cameraProvider.bindToLifecycle(
         val frame = synchronized(frameGeometry) {
             frameGeometry.remove(result.timestampMs())
         } ?: return
+        if (frame.session != exerciseSession) return
 
         poseFrameCount++
 
@@ -1225,6 +1251,7 @@ cameraProvider.bindToLifecycle(
         val rawLandmarks = result.landmarks().firstOrNull()
         val filteredPose = rawLandmarks?.let { raw ->
             synchronized(exerciseLock) {
+                if (frame.session != exerciseSession) return
                 poseTemporalFilter.process(PoseObservation.fromMediaPipe(
                     result.timestampMs(), frame.camera.width, frame.camera.height, raw))
             }
@@ -1243,12 +1270,13 @@ cameraProvider.bindToLifecycle(
         var pushUpResult: PushUpExerciseResult? =
             null
 
+        var liftResult: LiftFrame? = null
 
         /*
          * Remember which exercise was used for this specific
          * pose result.
          */
-        val activeExercise: ExerciseMode
+        val activeExercise: ExerciseType
         val activeSession: Long
         var activeGuidance = PostureGuidance()
         var activeSetup = SetupDisplay()
@@ -1266,6 +1294,7 @@ cameraProvider.bindToLifecycle(
             val profile: ExerciseProfile
 
             synchronized(exerciseLock) {
+                if (frame.session != exerciseSession) return
                 activeExercise = selectedExercise
                 activeSession = exerciseSession
                 profile = currentProfile()
@@ -1277,10 +1306,10 @@ cameraProvider.bindToLifecycle(
                     pushUpExercise.onPoseLost()
                     pushUpRepStartMs = -1L
                     pushUpRepMinElbow = Double.POSITIVE_INFINITY
-                    visualCoaching.reset()
+                    resetCoaching()
                     PostureGuidance()
                 } else when (activeExercise) {
-                    ExerciseMode.SQUAT -> {
+                    ExerciseType.SQUAT -> {
                         squatResult = squatExercise.analyze(
                             landmarks, frameWidth, frameHeight, result.timestampMs()
                         )
@@ -1297,7 +1326,7 @@ cameraProvider.bindToLifecycle(
                         visualCoaching.squat(landmarks, frameWidth, frameHeight,
                             squatResult!!, result.timestampMs())
                     }
-                    ExerciseMode.PUSH_UP -> {
+                    ExerciseType.PUSH_UP -> {
                         pushUpResult = pushUpExercise.analyze(landmarks, frameWidth, frameHeight)
                         val measurement = pushUpResult!!
                         if (measurement.phase == PushUpPhase.DESCENDING &&
@@ -1321,6 +1350,21 @@ cameraProvider.bindToLifecycle(
                             pushUpAnalyzer.analyze(landmarks, frameWidth, frameHeight),
                             pushUpResult!!, result.timestampMs())
                     }
+                    ExerciseType.DEADLIFT, ExerciseType.BENCH_PRESS -> {
+                        val lift = if (activeExercise == ExerciseType.DEADLIFT) {
+                            deadliftCoaching.analyze(landmarks, frameWidth, frameHeight,
+                                result.timestampMs(), personMask(result))
+                        } else {
+                            benchPressCoaching.analyze(landmarks,
+                                result.worldLandmarks().firstOrNull().orEmpty(), result.timestampMs())
+                        }
+                        liftResult = lift
+                        lift.completedRep?.let {
+                            lastLiftReps++
+                            workoutSession?.completedRep(result.timestampMs(), it)
+                        }
+                        lift.guidance
+                    }
                 }
                 activeGuidance = guidance
             }
@@ -1340,6 +1384,7 @@ cameraProvider.bindToLifecycle(
             val setup: SetupDisplay
             val profile: ExerciseProfile
             synchronized(exerciseLock) {
+                if (frame.session != exerciseSession) return
                 activeExercise = selectedExercise
                 activeSession = exerciseSession
                 profile = currentProfile()
@@ -1347,12 +1392,13 @@ cameraProvider.bindToLifecycle(
                 workoutSession?.recordTracking(callbackMs, frame.submitMs, setup, frame.camera)
                 activeSetup = setup
                 activeGuidance = PostureGuidance()
-                visualCoaching.reset()
+                resetCoaching()
                 pushUpRepStartMs = -1L
                 pushUpRepMinElbow = Double.POSITIVE_INFINITY
                 when (activeExercise) {
-                    ExerciseMode.SQUAT -> squatExercise.onPoseLost(result.timestampMs())
-                    ExerciseMode.PUSH_UP -> pushUpExercise.onPoseLost()
+                    ExerciseType.SQUAT -> squatExercise.onPoseLost(result.timestampMs())
+                    ExerciseType.PUSH_UP -> pushUpExercise.onPoseLost()
+                    ExerciseType.DEADLIFT, ExerciseType.BENCH_PRESS -> Unit
                 }
             }
             runOnUiThread {
@@ -1379,15 +1425,18 @@ cameraProvider.bindToLifecycle(
                 currentTime
 
             val currentSquatRes = squatResult
+            val currentLiftRes = liftResult
             val currentGuidance = activeGuidance
             val currentSetup = activeSetup
             val currentExercise = activeExercise
             val currentFps = poseFps
 
-            val compactDisplay = when (activeExercise) {
-                ExerciseMode.SQUAT -> "SQUAT   $lastSquatReps reps"
-                ExerciseMode.PUSH_UP -> "PUSH-UP   $lastPushUpReps reps"
+            val quickReps = when (activeExercise) {
+                ExerciseType.SQUAT -> lastSquatReps
+                ExerciseType.PUSH_UP -> lastPushUpReps
+                ExerciseType.DEADLIFT, ExerciseType.BENCH_PRESS -> lastLiftReps
             }
+            val compactDisplay = "${activeExercise.label.uppercase()}   $quickReps reps"
             runOnUiThread {
                 if (
                     exerciseSession == activeSession
@@ -1396,9 +1445,9 @@ cameraProvider.bindToLifecycle(
                     val repsToShow = if (session != null) {
                         session.currentRep
                     } else {
-                        if (currentExercise == ExerciseMode.SQUAT) lastSquatReps else lastPushUpReps
+                        quickReps
                     }
-                    val exName = if (currentExercise == ExerciseMode.SQUAT) "Squat" else "Push-up"
+                    val exName = currentExercise.label
 
                     if (::repCountText.isInitialized) {
                         updatePoseMetrics(currentFps,
@@ -1414,17 +1463,25 @@ cameraProvider.bindToLifecycle(
                         val hasWrongPosture = currentGuidance.joints.any {
                             it.state == PostureVisualState.WRONG || it.state == PostureVisualState.WARNING
                         }
-                        if (hasWrongPosture) {
+                        if (currentLiftRes != null) {
+                            when {
+                                currentGuidance.joints.any { it.state == PostureVisualState.WRONG } ->
+                                    showFeedback(currentLiftRes.message, 0xffffb4ab.toInt(), 0xff482925.toInt())
+                                hasWrongPosture ->
+                                    showFeedback(currentLiftRes.message, 0xffffd780.toInt(), 0xff48361d.toInt())
+                                else -> showTrackingPrompt(currentLiftRes.message)
+                            }
+                        } else if (hasWrongPosture) {
                             val alertMsg = when {
-                                currentExercise == ExerciseMode.SQUAT && currentGuidance.joints.any { it.landmarkIndex in 29..30 } ->
+                                currentExercise == ExerciseType.SQUAT && currentGuidance.joints.any { it.landmarkIndex in 29..30 } ->
                                     "Keep your heels down. Shorten the squat if needed."
-                                currentExercise == ExerciseMode.SQUAT && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(11, 12) } ->
+                                currentExercise == ExerciseType.SQUAT && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(11, 12) } ->
                                     "Lift your chest and brace your core"
-                                currentExercise == ExerciseMode.SQUAT && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(23, 24, 25, 26) } ->
+                                currentExercise == ExerciseType.SQUAT && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(23, 24, 25, 26) } ->
                                     "Sit your hips back and down as far as you can keep your feet flat"
-                                currentExercise == ExerciseMode.PUSH_UP && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(23, 24) } ->
+                                currentExercise == ExerciseType.PUSH_UP && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(23, 24) } ->
                                     "Keep your shoulders, hips and ankles in line"
-                                currentExercise == ExerciseMode.PUSH_UP && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(13, 14, 15, 16) } ->
+                                currentExercise == ExerciseType.PUSH_UP && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(13, 14, 15, 16) } ->
                                     "Straighten your arms at the top"
                                 else -> "Adjust the joints highlighted in red"
                             }
@@ -1432,7 +1489,7 @@ cameraProvider.bindToLifecycle(
                         } else if (currentSquatRes?.phase == SquatExercisePhase.NOT_READY && currentSetup.canScore) {
                             showTrackingPrompt("Stand tall to start the rep count")
                         } else if (currentGuidance.formScore != null) {
-                            val goodMsg = if (currentExercise == ExerciseMode.SQUAT &&
+                            val goodMsg = if (currentExercise == ExerciseType.SQUAT &&
                                 currentSquatRes?.phase == SquatExercisePhase.BOTTOM &&
                                 currentSquatRes.normalizedDepth >= SquatPostureEvaluator.MIN_DEPTH_LEG_LENGTHS) {
                                 "Good depth. Drive up."
@@ -1451,7 +1508,7 @@ cameraProvider.bindToLifecycle(
                         synchronized(exerciseLock) {
                             exerciseText.text = when (session.state) {
                                 WorkoutSessionState.ACTIVE_SET ->
-                                    "${if (activeExercise == ExerciseMode.SQUAT) "SQUAT" else "PUSH-UP"}   " +
+                                    "${activeExercise.label.uppercase()}   " +
                                         "Set ${session.currentSet}/${intent.getIntExtra(EXTRA_WORKOUT_SETS, 3)}   " +
                                         "Rep ${session.currentRep}/${intent.getIntExtra(EXTRA_WORKOUT_REPS, 10)}"
                                 WorkoutSessionState.SET_COMPLETE -> "SET ${session.currentSet} COMPLETE"
@@ -1516,7 +1573,7 @@ Log.i(
 
             when (activeExercise) {
 
-                ExerciseMode.SQUAT -> {
+                ExerciseType.SQUAT -> {
 
                     if (
                         squatResult !=
@@ -1544,7 +1601,7 @@ Log.i(
                 }
 
 
-                ExerciseMode.PUSH_UP -> {
+                ExerciseType.PUSH_UP -> {
 
                     if (
                         pushUpResult !=
@@ -1565,6 +1622,7 @@ Log.i(
                         )
                     }
                 }
+                ExerciseType.DEADLIFT, ExerciseType.BENCH_PRESS -> Unit
             }
 
 
@@ -1592,6 +1650,15 @@ Log.i(
     // =========================================================
     // CLEANUP
     // =========================================================
+
+    private fun personMask(result: PoseLandmarkerResult): ((Double, Double) -> Boolean)? {
+        val mask = result.segmentationMasks().orElse(emptyList()).firstOrNull() ?: return null
+        val width = mask.width
+        val height = mask.height
+        val pixels = ByteBufferExtractor.extract(mask).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        if (width <= 0 || height <= 0 || pixels.remaining() < width * height) return null
+        return { x, y -> pixels.get((y * height).toInt() * width + (x * width).toInt()) >= .55f }
+    }
 
     private fun updatePoseMetrics(fps: Float?, latencyMs: Long?, formScore: Int?) {
         val frameRate = fps?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
@@ -1623,7 +1690,7 @@ Log.i(
         lastPoseUiMs = 0
         val setup = synchronized(exerciseLock) {
             exerciseSession++
-            visualCoaching.reset()
+            resetCoaching()
             poseTemporalFilter.reset()
             squatExercise.onPoseLost(SystemClock.uptimeMillis())
             pushUpExercise.onPoseLost()

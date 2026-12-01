@@ -38,7 +38,7 @@ class SkeletonOverlay(context: Context) : View(context) {
         private fun colorFor(state: PostureVisualState): Int = when (state) {
             PostureVisualState.NORMAL -> Color.WHITE
             PostureVisualState.GOOD -> Color.rgb(76, 217, 100)
-            PostureVisualState.WARNING -> Color.rgb(255, 69, 58)
+            PostureVisualState.WARNING -> Color.rgb(255, 190, 68)
             PostureVisualState.WRONG -> Color.rgb(255, 59, 48)
         }
     }

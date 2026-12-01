@@ -1,6 +1,8 @@
 package com.example.posebenchmark
 
-enum class ExerciseType(val label: String) { SQUAT("Squat"), PUSH_UP("Push-Up") }
+enum class ExerciseType(val label: String) {
+    SQUAT("Squat"), PUSH_UP("Push-up"), DEADLIFT("Deadlift"), BENCH_PRESS("Bench Press")
+}
 
 data class WorkoutExercise(val exerciseType: ExerciseType, val sets: Int, val reps: Int)
 data class WorkoutRoutine(val name: String, val exercises: List<WorkoutExercise>)
@@ -8,10 +10,14 @@ data class WorkoutRoutine(val name: String, val exercises: List<WorkoutExercise>
 object DefaultRoutines {
     val today = WorkoutRoutine("Today's Workout", listOf(
         WorkoutExercise(ExerciseType.SQUAT, 3, 10),
-        WorkoutExercise(ExerciseType.PUSH_UP, 3, 10)))
+        WorkoutExercise(ExerciseType.PUSH_UP, 3, 10),
+        WorkoutExercise(ExerciseType.DEADLIFT, 3, 10),
+        WorkoutExercise(ExerciseType.BENCH_PRESS, 3, 10)))
 }
 
 sealed interface ExerciseRepMetrics
+data class LiftRepMetrics(val durationSeconds: Double) : ExerciseRepMetrics
+
 data class SquatRepMetrics(
     val startTimestamp: Long,
     val endTimestamp: Long,

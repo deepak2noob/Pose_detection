@@ -39,7 +39,16 @@ Shallow depth is considered only when a descent stalls or reverses after meaning
 
 Torso evaluation is phase aware. At standing it uses absolute torso inclination; during descent, bottom, and ascent it uses deviation from the person's standing baseline. Amber begins at 30 degrees. Evidence at 40 degrees for 250 ms produces red on shoulder-to-hip only. Clearing requires 200 ms of good evidence. The primary correction ranking is confirmed depth, confirmed torso, developing depth, then developing torso.
 
-Push-up retains its side-view hip/body-line correction and selected elbow cue. Red push-up cues still require repeated evidence. The app does not claim knee valgus, elbow flare, spinal curvature, joint loading, injury risk, or medical diagnosis from monocular 2D pose.
+Push-up retains its side-view hip/body-line correction and selected elbow cue. Red push-up cues still require repeated evidence.
+
+## Deadlift and bench press
+
+Both lifts are available in Quick Analyze and Workout Mode. They show an amber cue when a fault first appears and turn the affected segment red after 200 ms of sustained evidence.
+
+- **Deadlift.** Start upright and side-on so the app can sample the back outline. During the hip hinge, the app compares the visible mid-back outline with that baseline and marks the shoulder-to-hip segment red when it sees sustained rounding. Clothing, occlusion, and camera angle can affect this estimate. [ACE deadlift technique](https://www.acefitness.org/continuing-education/certified/december-2024/8762/the-ace-do-it-better-series-the-deadlift/)
+- **Bench press.** Use a raised camera angle from the foot of the bench with both arms and hips visible. The app projects each upper arm into the torso plane and highlights the flared elbow while the arm is bent. The screen also gives spotter, rack safety, and pain guidance. [Bench press shoulder-load study](https://www.frontiersin.org/journals/physiology/articles/10.3389/fphys.2024.1393235/full) · [NSCA bench press spotting guidance](https://www.nsca.com/contentassets/116c55d64e1343d2b264e05aaf158a91/basics_of_strength_and_conditioning_manual.pdf#page=31)
+
+The angle and contour thresholds are prototype heuristics. These cues estimate visible form, and muscle strain and injury require assessment beyond camera data.
 
 ## Rendering and performance
 

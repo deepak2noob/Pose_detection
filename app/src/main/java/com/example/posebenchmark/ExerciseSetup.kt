@@ -2,9 +2,8 @@ package com.example.posebenchmark
 
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 
-enum class CoachingExercise { SQUAT, PUSH_UP }
-
 enum class TrackingBodyPart(val label: String, vararg val landmarks: Int) {
+    EAR("ear", 7),
     SHOULDER("shoulder", 11),
     ELBOW("elbow", 13),
     WRIST("hand", 15),
@@ -15,18 +14,32 @@ enum class TrackingBodyPart(val label: String, vararg val landmarks: Int) {
 }
 
 data class ExerciseProfile(
-    val exercise: CoachingExercise,
-    val requiredParts: List<TrackingBodyPart>
+    val exercise: ExerciseType,
+    val requiredParts: List<TrackingBodyPart>,
+    val requiresBothSides: Boolean = false
 ) {
     companion object {
-        val SQUAT = ExerciseProfile(CoachingExercise.SQUAT, listOf(
+        val SQUAT = ExerciseProfile(ExerciseType.SQUAT, listOf(
             TrackingBodyPart.HIP, TrackingBodyPart.KNEE, TrackingBodyPart.ANKLE
         ))
-        val PUSH_UP = ExerciseProfile(CoachingExercise.PUSH_UP, listOf(
+        val PUSH_UP = ExerciseProfile(ExerciseType.PUSH_UP, listOf(
             TrackingBodyPart.SHOULDER, TrackingBodyPart.ELBOW, TrackingBodyPart.WRIST,
             TrackingBodyPart.HIP, TrackingBodyPart.LOWER_LEG
         ))
-        fun forExercise(exercise: CoachingExercise) = if (exercise == CoachingExercise.SQUAT) SQUAT else PUSH_UP
+        val DEADLIFT = ExerciseProfile(ExerciseType.DEADLIFT, listOf(
+            TrackingBodyPart.EAR, TrackingBodyPart.SHOULDER, TrackingBodyPart.HIP
+        ))
+        val BENCH_PRESS = ExerciseProfile(ExerciseType.BENCH_PRESS, listOf(
+            TrackingBodyPart.SHOULDER, TrackingBodyPart.ELBOW, TrackingBodyPart.WRIST,
+            TrackingBodyPart.HIP
+        ), requiresBothSides = true)
+
+        fun forExercise(exercise: ExerciseType) = when (exercise) {
+            ExerciseType.SQUAT -> SQUAT
+            ExerciseType.PUSH_UP -> PUSH_UP
+            ExerciseType.DEADLIFT -> DEADLIFT
+            ExerciseType.BENCH_PRESS -> BENCH_PRESS
+        }
     }
 }
 
@@ -34,7 +47,8 @@ data class SetupDisplay(
     val placementLocked: Boolean = false,
     val canScore: Boolean = false,
     val missingParts: List<TrackingBodyPart> = emptyList(),
-    val personLost: Boolean = false
+    val personLost: Boolean = false,
+    val requiresBothSides: Boolean = false
 ) {
     fun trackingMessage(): String {
         if (personLost) return "Camera cannot see you"
@@ -42,7 +56,8 @@ data class SetupDisplay(
             val parts = missingParts.map { it.label }
             val names = if (parts.size == 1) parts.single()
                 else parts.dropLast(1).joinToString(", ") + " and " + parts.last()
-            return "Show your $names on one side"
+            val sides = if (requiresBothSides) "on both sides" else "on one side"
+            return "Show your $names $sides"
         }
         return if (placementLocked) "Tracking your movement" else "Looking for you..."
     }
@@ -83,7 +98,11 @@ class ExerciseSetupController {
         lastTimestamp = nowMs
         val leftMissing = missingParts(profile, points, 0)
         val rightMissing = missingParts(profile, points, 1)
-        val missing = if (leftMissing.size <= rightMissing.size) leftMissing else rightMissing
+        val missing = when {
+            profile.requiresBothSides -> (leftMissing + rightMissing).distinct()
+            leftMissing.size <= rightMissing.size -> leftMissing
+            else -> rightMissing
+        }
         val canScore = missing.isEmpty()
         val visibleCount = BODY_LANDMARKS.count { visible(points, it) }
         val locked = display.placementLocked || visibleCount >= 2
@@ -99,7 +118,8 @@ class ExerciseSetupController {
             placementLocked = locked,
             canScore = canScore,
             missingParts = if (showPrompt && personVisible) missing else emptyList(),
-            personLost = showPrompt && locked && !personVisible
+            personLost = showPrompt && locked && !personVisible,
+            requiresBothSides = profile.requiresBothSides
         )
         return display
     }

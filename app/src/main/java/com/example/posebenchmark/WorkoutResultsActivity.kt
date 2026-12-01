@@ -81,6 +81,8 @@ class WorkoutResultsActivity : ComponentActivity() {
         val durations = when (result.exercise) {
             ExerciseType.SQUAT -> squats.map { it.durationSeconds }
             ExerciseType.PUSH_UP -> pushUps.map { it.durationSeconds }
+            ExerciseType.DEADLIFT, ExerciseType.BENCH_PRESS ->
+                reps.mapNotNull { (it.metrics as? LiftRepMetrics)?.durationSeconds }
         }
         val flexions = squats.map { it.maxKneeFlexion }
         val elbowAngles = pushUps.map { it.minimumElbowAngle }
