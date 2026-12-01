@@ -1416,10 +1416,12 @@ cameraProvider.bindToLifecycle(
                         }
                         if (hasWrongPosture) {
                             val alertMsg = when {
+                                currentExercise == ExerciseMode.SQUAT && currentGuidance.joints.any { it.landmarkIndex in 29..30 } ->
+                                    "Keep your heels down. Shorten the squat if needed."
                                 currentExercise == ExerciseMode.SQUAT && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(11, 12) } ->
-                                    "Keep your chest up"
+                                    "Lift your chest and brace your core"
                                 currentExercise == ExerciseMode.SQUAT && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(23, 24, 25, 26) } ->
-                                    "Lower your hips toward knee level"
+                                    "Sit your hips back and down as far as you can keep your feet flat"
                                 currentExercise == ExerciseMode.PUSH_UP && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(23, 24) } ->
                                     "Keep your shoulders, hips and ankles in line"
                                 currentExercise == ExerciseMode.PUSH_UP && currentGuidance.joints.any { it.landmarkIndex in intArrayOf(13, 14, 15, 16) } ->
@@ -1430,7 +1432,9 @@ cameraProvider.bindToLifecycle(
                         } else if (currentSquatRes?.phase == SquatExercisePhase.NOT_READY && currentSetup.canScore) {
                             showTrackingPrompt("Stand tall to start the rep count")
                         } else if (currentGuidance.formScore != null) {
-                            val goodMsg = if (currentExercise == ExerciseMode.SQUAT && currentSquatRes?.phase == SquatExercisePhase.BOTTOM) {
+                            val goodMsg = if (currentExercise == ExerciseMode.SQUAT &&
+                                currentSquatRes?.phase == SquatExercisePhase.BOTTOM &&
+                                currentSquatRes.normalizedDepth >= SquatPostureEvaluator.MIN_DEPTH_LEG_LENGTHS) {
                                 "Good depth. Drive up."
                             } else {
                                 "Good form. Keep going."

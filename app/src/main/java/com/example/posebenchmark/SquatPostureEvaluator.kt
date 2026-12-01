@@ -1,15 +1,19 @@
 package com.example.posebenchmark
 
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
+import kotlin.math.abs
+import kotlin.math.atan2
 
-/** Provisional, phase-aware squat rules. All movement distances are body-relative. */
+/** Side-view cues based on ACE's bodyweight squat guidance. Thresholds are app heuristics. */
 class SquatPostureEvaluator {
     companion object {
         const val MIN_DEPTH_LEG_LENGTHS = .20
         const val STANDING_TORSO_WARNING_DEG = 30.0
         const val STANDING_TORSO_WRONG_DEG = 40.0
-        const val MOVING_TORSO_WARNING_DEG = 30.0
-        const val MOVING_TORSO_WRONG_DEG = 40.0
+        private const val EXCESS_LEAN_WARNING_DEG = 20.0
+        private const val EXCESS_LEAN_WRONG_DEG = 30.0
+        private const val HEEL_LIFT_WARNING_DEG = 12.0
+        private const val HEEL_LIFT_WRONG_DEG = 18.0
         const val ISSUE_ACTIVATION_MS = 250L
         const val ISSUE_CLEAR_MS = 200L
         private const val MIN_VISIBILITY = .60f
@@ -17,17 +21,28 @@ class SquatPostureEvaluator {
 
     private val depthIssue = PersistentIssue()
     private val torsoIssue = PersistentIssue()
+    private val heelIssue = PersistentIssue()
+    private var trackedSide: String? = null
+    private var standingFootPitch: Double? = null
 
     fun reset() {
         depthIssue.reset()
         torsoIssue.reset()
+        heelIssue.reset()
+        trackedSide = null
+        standingFootPitch = null
     }
 
     fun evaluate(points: List<NormalizedLandmark>, width: Int, height: Int,
                  result: SquatExerciseResult, timeMs: Long): PostureGuidance {
-        if (!result.bodyVisible || width <= 0 || height <= 0) {
+        if (!result.bodyVisible || result.selectedSide == null || points.size < 29 ||
+            width <= 0 || height <= 0) {
             reset()
             return PostureGuidance()
+        }
+        if (trackedSide != result.selectedSide) {
+            reset()
+            trackedSide = result.selectedSide
         }
         val side = if (result.selectedSide == "RIGHT") 1 else 0
         val shoulder = points.getOrNull(11 + side) ?: return PostureGuidance()
@@ -58,10 +73,15 @@ class SquatPostureEvaluator {
         val moving = result.phase == SquatExercisePhase.DESCENDING ||
             result.phase == SquatExercisePhase.BOTTOM ||
             result.phase == SquatExercisePhase.ASCENDING
+        // Compare sagittal inclinations so ordinary forward lean with the shins is allowed.
+        val shinInclination = Math.toDegrees(atan2(
+            abs(knee.x() - ankle.x()).toDouble() * width,
+            (ankle.y() - knee.y()).toDouble() * height
+        ))
         val torsoMeasure = if (standing) result.torsoInclinationDeg
-            else result.torsoDeviationDeg
-        val warning = if (standing) STANDING_TORSO_WARNING_DEG else MOVING_TORSO_WARNING_DEG
-        val wrong = if (standing) STANDING_TORSO_WRONG_DEG else MOVING_TORSO_WRONG_DEG
+            else result.torsoInclinationDeg - shinInclination
+        val warning = if (standing) STANDING_TORSO_WARNING_DEG else EXCESS_LEAN_WARNING_DEG
+        val wrong = if (standing) STANDING_TORSO_WRONG_DEG else EXCESS_LEAN_WRONG_DEG
         val shoulderConfidence = shoulder.visibility().orElse(0f)
         val torsoAvailable = (standing || (moving && result.normalizedDepth > .06)) &&
             torsoMeasure.isFinite() && shoulderConfidence >= MIN_VISIBILITY
@@ -79,14 +99,44 @@ class SquatPostureEvaluator {
                 minOf(confidence, shoulderConfidence), timeMs)
         } else null
 
+        val heelIndex = 29 + side
+        val toeIndex = 31 + side
+        val heel = points.getOrNull(heelIndex)
+        val toe = points.getOrNull(toeIndex)
+        val footConfidence = minOf(heel?.visibility()?.orElse(0f) ?: 0f,
+            toe?.visibility()?.orElse(0f) ?: 0f)
+        val footPitch = if (heel != null && toe != null && footConfidence >= MIN_VISIBILITY &&
+            abs(toe.x() - heel.x()) >= .015f) {
+            Math.toDegrees(atan2((toe.y() - heel.y()).toDouble() * height,
+                abs(toe.x() - heel.x()).toDouble() * width)).takeIf { it.isFinite() }
+        } else null
+        if (standing && footPitch != null) standingFootPitch = footPitch
+        val heelLift = standingFootPitch?.let { baseline -> footPitch?.minus(baseline) }
+        val heelAvailable = moving && heelLift != null
+        val heelState = if (heelAvailable) {
+            heelIssue.update(heelLift >= HEEL_LIFT_WARNING_DEG, timeMs,
+                heelLift >= HEEL_LIFT_WRONG_DEG)
+        } else {
+            heelIssue.reset()
+            null
+        }
+        val heelCue = heelState?.let {
+            VisualCue("squat_heel", it, heelIndex, listOf(heelIndex to toeIndex),
+                CorrectionDirection.DOWN, confidence = footConfidence, timestampMs = timeMs)
+        }
+
         val score = formScore(
             torsoState ?: PostureVisualState.GOOD.takeIf { torsoAvailable },
+            heelState ?: PostureVisualState.GOOD.takeIf { heelAvailable },
             depthState ?: PostureVisualState.GOOD.takeIf {
                 result.phase == SquatExercisePhase.BOTTOM &&
                     result.normalizedDepth >= MIN_DEPTH_LEG_LENGTHS
             }
         )
-        return postureGuidance(listOfNotNull(depthCue, torsoCue), score)
+        return postureGuidance(
+            listOfNotNull(heelCue, torsoCue, depthCue.takeIf { heelCue == null && torsoCue == null }),
+            score
+        )
     }
 
     private class PersistentIssue {

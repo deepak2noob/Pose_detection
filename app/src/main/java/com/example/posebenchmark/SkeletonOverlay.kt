@@ -27,11 +27,12 @@ class SkeletonOverlay(context: Context) : View(context) {
         const val TARGET_MARKER_WIDTH = 3f
         const val TARGET_FILL_ALPHA = 65
 
-        private val JOINTS = intArrayOf(11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28)
+        private val JOINTS = intArrayOf(11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)
         private val BONES = arrayOf(
             11 to 12, 11 to 13, 13 to 15, 12 to 14, 14 to 16,
             11 to 23, 12 to 24, 23 to 24,
-            23 to 25, 25 to 27, 24 to 26, 26 to 28
+            23 to 25, 25 to 27, 24 to 26, 26 to 28,
+            27 to 29, 29 to 31, 28 to 30, 30 to 32
         )
 
         private fun colorFor(state: PostureVisualState): Int = when (state) {

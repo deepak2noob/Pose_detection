@@ -19,7 +19,7 @@ class ExerciseGuideOverlay(context: Context) : TextView(context) {
 
     fun show(profile: ExerciseProfile, display: SetupDisplay) {
         val hint = if (profile.exercise == CoachingExercise.SQUAT)
-            "Stand tall to start" else "Start in a high plank"
+            "Stand sideways with your feet in view" else "Start in a high plank"
         if (text != hint) text = hint
         visibility = if (display.placementLocked) View.GONE else View.VISIBLE
     }

@@ -55,6 +55,49 @@ class VisualCoachingTest {
         assertEquals(100, recovered.formScore)
     }
 
+    @Test fun squatDescentAllowsMatchedLeanAndHighlightsExcessLean() {
+        val coaching = VisualCoaching()
+        val points = MutableList(33) { point(0f, 0f, 0f) }.also {
+            it[11] = point(.65f, .35f)
+            it[23] = point(.50f, .55f)
+            it[25] = point(.65f, .70f)
+            it[27] = point(.50f, .90f)
+        }
+        val descent = SquatExerciseResult(true, SquatExercisePhase.DESCENDING, 0,
+            "LEFT", .6, .6, 60.0, 0.0, .8, "", normalizedDepth = .15,
+            torsoInclinationDeg = 37.0)
+        assertTrue(coaching.squat(points, 1000, 1000, descent, 100).joints.isEmpty())
+        val excessive = descent.copy(torsoInclinationDeg = 70.0)
+        assertEquals(PostureVisualState.WARNING,
+            coaching.squat(points, 1000, 1000, excessive, 200).joints.single().state)
+        assertEquals(11, coaching.squat(points, 1000, 1000, excessive, 460).joints.single().landmarkIndex)
+    }
+
+    @Test fun squatHeelLiftUsesStandingFootPitchAndClearsWhenOccluded() {
+        val coaching = VisualCoaching()
+        val points = MutableList(33) { point(0f, 0f, 0f) }.also {
+            it[11] = point(.50f, .20f)
+            it[23] = point(.50f, .50f)
+            it[25] = point(.50f, .70f)
+            it[27] = point(.50f, .90f)
+            it[29] = point(.48f, .93f)
+            it[31] = point(.58f, .95f)
+        }
+        val standing = SquatExerciseResult(true, SquatExercisePhase.STANDING, 0,
+            "LEFT", .8, .8, 10.0, 0.0, .8, "", torsoInclinationDeg = 0.0)
+        coaching.squat(points, 1000, 1000, standing, 100)
+        val descent = standing.copy(phase = SquatExercisePhase.DESCENDING,
+            normalizedDepth = .12, kneeFlexion = 55.0)
+        assertTrue(coaching.squat(points, 1000, 1000, descent, 150).joints.isEmpty())
+        points[29] = point(.48f, .88f)
+        assertEquals(PostureVisualState.WARNING,
+            coaching.squat(points, 1000, 1000, descent, 200).joints.single().state)
+        val warning = coaching.squat(points, 1000, 1000, descent, 460).joints.single()
+        assertEquals(JointCorrection(29, PostureVisualState.WRONG, CorrectionDirection.DOWN), warning)
+        points[31] = point(.58f, .95f, 0f)
+        assertTrue(coaching.squat(points, 1000, 1000, descent, 500).joints.isEmpty())
+    }
+
     @Test fun shallowSquatSelectsHipAndBodyRelativeDownTarget() {
         val coaching = VisualCoaching()
         val points = MutableList(33) { point(0f, 0f, 0f) }.also {
