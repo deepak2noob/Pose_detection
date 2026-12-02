@@ -3,6 +3,9 @@ package com.example.posebenchmark
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /** Side-view cues based on ACE's bodyweight squat guidance. Thresholds are app heuristics. */
 class SquatPostureEvaluator {
@@ -61,11 +64,13 @@ class SquatPostureEvaluator {
             result.legLengthPx.isFinite()
         val depthState = depthIssue.update(depthEvidence, timeMs)
         val depthCue = if (depthState != null) {
-            val targetY = (hip.y() + ((MIN_DEPTH_LEG_LENGTHS - result.normalizedDepth) *
-                result.legLengthPx / height).toFloat()).coerceIn(.02f, .98f)
+            val target = if (depthEvidence) {
+                val drop = (MIN_DEPTH_LEG_LENGTHS - result.normalizedDepth) * result.legLengthPx
+                TargetJointPosition(hip.x(), hip.y() + (drop / height).toFloat())
+            } else null
             VisualCue("squat_depth", depthState, 23 + side,
-                listOf((23 + side) to (25 + side)), CorrectionDirection.DOWN,
-                TargetJointPosition(hip.x(), targetY), confidence, timeMs)
+                listOf((23 + side) to (25 + side)), CorrectionDirection.DOWN.takeIf { depthEvidence },
+                target, confidence, timeMs)
         } else null
 
         val standing = result.phase == SquatExercisePhase.STANDING &&
@@ -91,11 +96,19 @@ class SquatPostureEvaluator {
         val torsoCue = if (torsoState != null) {
             val direction = if (shoulder.x() > hip.x()) CorrectionDirection.LEFT
                 else CorrectionDirection.RIGHT
-            // A vertical target is defensible at standing only. During a squat,
-            // natural torso lean varies, so avoid claiming an exact target.
-            val target = if (standing) TargetJointPosition(hip.x(), shoulder.y()) else null
+            val dx = (shoulder.x() - hip.x()).toDouble() * width
+            val dy = (shoulder.y() - hip.y()).toDouble() * height
+            val length = hypot(dx, dy)
+            val goal = Math.toRadians(if (standing) warning else shinInclination + warning)
+            val actualLean = atan2(abs(dx), -dy)
+            val target = if (torsoEvidence && actualLean > goal) {
+                TargetJointPosition(
+                    hip.x() + (Math.copySign(length * sin(goal), dx) / width).toFloat(),
+                    hip.y() - (length * cos(goal) / height).toFloat()
+                )
+            } else null
             VisualCue("squat_torso", torsoState, 11 + side,
-                listOf((11 + side) to (23 + side)), direction, target,
+                listOf((11 + side) to (23 + side)), direction.takeIf { torsoEvidence }, target,
                 minOf(confidence, shoulderConfidence), timeMs)
         } else null
 
@@ -120,9 +133,19 @@ class SquatPostureEvaluator {
             heelIssue.reset()
             null
         }
+        val heelTarget = if (heel != null && toe != null && heelLift != null &&
+            heelLift >= HEEL_LIFT_WARNING_DEG) {
+            val dx = (heel.x() - toe.x()).toDouble() * width
+            val length = hypot(dx, (heel.y() - toe.y()).toDouble() * height)
+            val pitch = Math.toRadians(standingFootPitch ?: 0.0)
+            TargetJointPosition(
+                toe.x() + (Math.copySign(length * cos(pitch), dx) / width).toFloat(),
+                toe.y() - (length * sin(pitch) / height).toFloat()
+            )
+        } else null
         val heelCue = heelState?.let {
             VisualCue("squat_heel", it, heelIndex, listOf(heelIndex to toeIndex),
-                CorrectionDirection.DOWN, confidence = footConfidence, timestampMs = timeMs)
+                CorrectionDirection.DOWN.takeIf { heelTarget != null }, target = heelTarget, confidence = footConfidence, timestampMs = timeMs)
         }
 
         val score = formScore(

@@ -1,6 +1,11 @@
 package com.example.posebenchmark
 
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /** One observable correction. */
 data class VisualCue(
@@ -46,7 +51,8 @@ class VisualCoaching {
     }
 
     fun pushUp(points: List<NormalizedLandmark>, visual: PushUpAnalysis,
-               result: PushUpExerciseResult, timestampMs: Long): PostureGuidance {
+               result: PushUpExerciseResult, timestampMs: Long,
+               width: Int = 1, height: Int = 1): PostureGuidance {
         val candidates = ArrayList<VisualCue>()
         val hipJoint = visual.guidance.joints.firstOrNull()
             ?.takeIf { visual.trackingState == ExerciseTrackingState.READY }
@@ -84,12 +90,47 @@ class VisualCoaching {
                 else -> PostureVisualState.GOOD
             }
             elbowState = state
-            if (state != PostureVisualState.GOOD) candidates += VisualCue("top_elbow", state,
-                13 + offset, listOf((11 + offset) to (13 + offset),
-                    (13 + offset) to (15 + offset)), confidence = confidence,
-                timestampMs = timestampMs)
+            if (state != PostureVisualState.GOOD) {
+                val bones = listOf((11 + offset) to (13 + offset), (13 + offset) to (15 + offset))
+                candidates += VisualCue("top_elbow", state, 13 + offset, bones,
+                    confidence = confidence, timestampMs = timestampMs)
+                // With the hand planted, show where the shoulder moves to open the elbow.
+                val shoulder = points.getOrNull(11 + offset)
+                val wrist = points.getOrNull(15 + offset)
+                if (shoulder != null && elbow != null && wrist != null &&
+                    shoulder.visibility().orElse(0f) >= .6f && wrist.visibility().orElse(0f) >= .6f) {
+                    elbowExtensionTarget(shoulder, elbow, wrist, width, height)?.let { target ->
+                        candidates += VisualCue("top_shoulder_target", PostureVisualState.NORMAL,
+                            11 + offset, emptyList(),
+                            target = target, confidence = confidence, timestampMs = timestampMs)
+                    }
+                }
+            }
         } else pushUpElbowFrames = 0
 
         return postureGuidance(candidates, formScore(hipState, elbowState))
+    }
+
+    private fun elbowExtensionTarget(
+        shoulder: NormalizedLandmark, elbow: NormalizedLandmark, wrist: NormalizedLandmark,
+        width: Int, height: Int
+    ): TargetJointPosition? {
+        if (width <= 0 || height <= 0) return null
+        val upperX = (shoulder.x() - elbow.x()).toDouble() * width
+        val upperY = (shoulder.y() - elbow.y()).toDouble() * height
+        val lowerX = (wrist.x() - elbow.x()).toDouble() * width
+        val lowerY = (wrist.y() - elbow.y()).toDouble() * height
+        val length = hypot(upperX, upperY)
+        if (length <= 0 || hypot(lowerX, lowerY) <= 0) return null
+        val wristAngle = atan2(lowerY, lowerX)
+        val rawBend = atan2(upperY, upperX) - wristAngle
+        val bend = atan2(sin(rawBend), cos(rawBend))
+        val goal = PUSH_UP_TOP_ELBOW_WARNING_DEG * PI / 180
+        if (kotlin.math.abs(bend) >= goal) return null
+        val targetAngle = wristAngle + Math.copySign(goal, bend)
+        return TargetJointPosition(
+            elbow.x() + (length * cos(targetAngle) / width).toFloat(),
+            elbow.y() + (length * sin(targetAngle) / height).toFloat()
+        )
     }
 }

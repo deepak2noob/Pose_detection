@@ -30,6 +30,23 @@ class VisualCoachingTest {
         assertNull(unavailable.formScore)
     }
 
+    @Test fun pushUpExtensionTargetOpensElbowInNonSquareFrame() {
+        val points = MutableList(33) { point(0f, 0f, 0f) }.also {
+            it[11] = point(.40f, .50f)
+            it[13] = point(.50f, .50f)
+            it[15] = point(.50f, .70f)
+        }
+        val movement = PushUpExerciseResult(true, PushUpSide.LEFT, PushUpPhase.TOP, 0,
+            90.0, 0.0, 90.0, 0.0, 0.0, 170.0, true, "")
+        val guidance = VisualCoaching().pushUp(points, PushUpAnalysis(ExerciseTrackingState.READY),
+            movement, 100, width = 1000, height = 500)
+        val target = guidance.joints.single { it.landmarkIndex == 11 }.target!!
+        val dx = (target.x - .5f) * 1000
+        val dy = (target.y - .5f) * 500
+        assertEquals(100f, kotlin.math.hypot(dx, dy), .01f)
+        assertEquals(140.0, Math.toDegrees(kotlin.math.atan2(-dx.toDouble(), dy.toDouble())), .01)
+    }
+
     @Test fun squatStandingTorsoCueIsLocalizedAndRecovers() {
         val coaching = VisualCoaching()
         val points = MutableList(33) { point(0f, 0f, 0f) }.also {
@@ -93,7 +110,10 @@ class VisualCoachingTest {
         assertEquals(PostureVisualState.WARNING,
             coaching.squat(points, 1000, 1000, descent, 200).joints.single().state)
         val warning = coaching.squat(points, 1000, 1000, descent, 460).joints.single()
-        assertEquals(JointCorrection(29, PostureVisualState.WRONG, CorrectionDirection.DOWN), warning)
+        assertEquals(29, warning.landmarkIndex)
+        assertEquals(PostureVisualState.WRONG, warning.state)
+        assertEquals(CorrectionDirection.DOWN, warning.direction)
+        assertTrue(warning.target!!.y > points[29].y())
         points[31] = point(.58f, .95f, 0f)
         assertTrue(coaching.squat(points, 1000, 1000, descent, 500).joints.isEmpty())
     }
@@ -118,5 +138,10 @@ class VisualCoachingTest {
         assertTrue(wrong.joints.single().target!!.y > points[23].y())
         assertEquals(listOf(ConnectionCorrection(23, 25, PostureVisualState.WRONG)),
             wrong.connections)
+
+        val reachedDepth = result.copy(normalizedDepth = .21, shallowBottom = false)
+        val clearing = coaching.squat(points, 1000, 1000, reachedDepth, 450).joints.single()
+        assertNull(clearing.target)
+        assertNull(clearing.direction)
     }
 }

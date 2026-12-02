@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
+import android.graphics.DashPathEffect
 import android.view.View
 import com.google.mediapipe.tasks.components.containers.NormalizedLandmark
 import kotlin.math.max
@@ -13,18 +13,17 @@ import kotlin.math.max
 class SkeletonOverlay(context: Context) : View(context) {
     companion object {
         // Drawing sizes are dp; outline widths are the border on each side.
-        const val JOINT_RADIUS = 10f
-        const val JOINT_OUTLINE_WIDTH = 3f
-        const val BONE_WIDTH = 7f
-        const val BONE_OUTLINE_WIDTH = 3f
-        const val ARROW_WIDTH = 8f
-        const val ARROW_SIZE = 64f
-        const val ARROW_OUTLINE_WIDTH = 3f
-        const val ARROW_HEAD_SIZE = 20f
-        const val ARROW_GAP = 20f
-        const val ARROW_TARGET_SIDE_GAP = 40f
-        const val TARGET_MARKER_RADIUS = 14f
-        const val TARGET_MARKER_WIDTH = 3f
+        const val JOINT_RADIUS = 3f
+        const val JOINT_OUTLINE_WIDTH = 1.5f
+        const val BONE_WIDTH = 2.5f
+        const val BONE_OUTLINE_WIDTH = 1f
+        const val ARROW_WIDTH = 3f
+        const val ARROW_SIZE = 32f
+        const val ARROW_OUTLINE_WIDTH = 1.5f
+        const val ARROW_HEAD_SIZE = 7f
+        const val ARROW_GAP = 10f
+        const val TARGET_MARKER_RADIUS = 8f
+        const val TARGET_MARKER_WIDTH = 2f
         const val TARGET_FILL_ALPHA = 65
 
         private val JOINTS = intArrayOf(11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32)
@@ -36,10 +35,10 @@ class SkeletonOverlay(context: Context) : View(context) {
         )
 
         private fun colorFor(state: PostureVisualState): Int = when (state) {
-            PostureVisualState.NORMAL -> Color.WHITE
+            PostureVisualState.NORMAL -> 0xBBDDE8E5.toInt()
             PostureVisualState.GOOD -> Color.rgb(76, 217, 100)
             PostureVisualState.WARNING -> Color.rgb(255, 190, 68)
-            PostureVisualState.WRONG -> Color.rgb(255, 59, 48)
+            PostureVisualState.WRONG -> Color.rgb(255, 103, 112)
         }
     }
 
@@ -86,7 +85,10 @@ class SkeletonOverlay(context: Context) : View(context) {
     private val arrowPaint = strokePaint(ARROW_WIDTH)
     private val arrowOutlinePaint = strokePaint(ARROW_WIDTH + 2 * ARROW_OUTLINE_WIDTH, Color.BLACK)
 
-    private val targetPaint = strokePaint(TARGET_MARKER_WIDTH)
+    private val targetPaint = strokePaint(TARGET_MARKER_WIDTH, Color.rgb(137, 255, 205))
+    private val ghostPaint = strokePaint(3f, 0xD988FFCD.toInt()).apply {
+        pathEffect = DashPathEffect(floatArrayOf(5f * density, 5f * density), 0f)
+    }
     private val targetOutlinePaint = strokePaint(TARGET_MARKER_WIDTH + 2 * JOINT_OUTLINE_WIDTH, Color.BLACK)
     private val targetFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
@@ -131,10 +133,6 @@ class SkeletonOverlay(context: Context) : View(context) {
                 if ((start == connection.startIndex && end == connection.endIndex) ||
                     (start == connection.endIndex && end == connection.startIndex)) {
                     boneStates[i] = connection.state
-                    if (connection.state == PostureVisualState.WRONG || connection.state == PostureVisualState.WARNING) {
-                        if (jointStates[start] == PostureVisualState.NORMAL) jointStates[start] = connection.state
-                        if (jointStates[end] == PostureVisualState.NORMAL) jointStates[end] = connection.state
-                    }
                 }
             }
         }
@@ -153,7 +151,6 @@ class SkeletonOverlay(context: Context) : View(context) {
         super.onDraw(canvas)
         if (landmarks.isEmpty() || imageWidth <= 0 || imageHeight <= 0) return
         updateScreenCoordinates()
-        // Separate rendering layers leave room for future target/ghost guidance.
         drawBones(canvas)
         drawJoints(canvas)
         drawCorrections(canvas)
@@ -214,7 +211,7 @@ class SkeletonOverlay(context: Context) : View(context) {
                 radius + JOINT_OUTLINE_WIDTH * density, jointOutlinePaint)
             canvas.drawCircle(screenX[index], screenY[index], radius, jointPaint)
             if (isAlert) {
-                val r = radius * 0.58f
+                val r = radius * 0.55f
                 canvas.drawLine(screenX[index] - r, screenY[index] - r,
                     screenX[index] + r, screenY[index] + r, jointOutlinePaint)
                 canvas.drawLine(screenX[index] - r, screenY[index] + r,
@@ -226,13 +223,24 @@ class SkeletonOverlay(context: Context) : View(context) {
     private fun drawCorrections(canvas: Canvas) {
         for (index in JOINTS) {
             if (!renderable[index]) continue
+            val x = screenX[index]
+            val y = screenY[index]
             val target = targets[index]
-            if (target != null) drawTarget(canvas, index, target)
+            if (target != null) {
+                val normX = if (isMirrored) 1f - target.x else target.x
+                val targetX = normX * displayedWidth + offsetX
+                val targetY = target.y * displayedHeight + offsetY
+                // If the target is cropped, the directional cue can still point towards it.
+                if (targetX in 0f..width.toFloat() && targetY in 0f..height.toFloat()) {
+                    drawTarget(canvas, index, targetX, targetY)
+                    continue
+                }
+            }
             val direction = directions[index] ?: continue
-            if (direction == CorrectionDirection.NONE) continue
+            val mirror = if (isMirrored) -1f else 1f
             val dx = when (direction) {
-                CorrectionDirection.LEFT -> -1f
-                CorrectionDirection.RIGHT -> 1f
+                CorrectionDirection.LEFT -> -mirror
+                CorrectionDirection.RIGHT -> mirror
                 else -> 0f
             }
             val dy = when (direction) {
@@ -240,46 +248,48 @@ class SkeletonOverlay(context: Context) : View(context) {
                 CorrectionDirection.DOWN -> 1f
                 else -> 0f
             }
-            if (target != null) {
-                val normTargetX = if (isMirrored) (1f - target.x) else target.x
-                val targetX = normTargetX * displayedWidth + offsetX
-                val targetY = target.y * displayedHeight + offsetY
-                val deltaX = targetX - screenX[index]
-                val deltaY = targetY - screenY[index]
-                val distance = kotlin.math.hypot(deltaX, deltaY)
-                if (distance >= (ARROW_SIZE + ARROW_GAP + TARGET_MARKER_RADIUS) * density) {
-                    val unitX = deltaX / distance
-                    val unitY = deltaY / distance
-                    arrowPaint.color = colorFor(jointStates[index])
-                    val fromX = screenX[index] + unitX * ARROW_GAP * density
-                    val fromY = screenY[index] + unitY * ARROW_GAP * density
-                    val toX = targetX - unitX * TARGET_MARKER_RADIUS * density
-                    val toY = targetY - unitY * TARGET_MARKER_RADIUS * density
-                    drawArrow(canvas, fromX, fromY, toX, toY, unitX, unitY, arrowOutlinePaint)
-                    drawArrow(canvas, fromX, fromY, toX, toY, unitX, unitY, arrowPaint)
-                    continue
-                }
-            }
-            // Small corrections still need a large arrow. Place it beside the target
-            // instead of running through (and beyond) the desired joint marker.
-            val sideGap = if (target != null) ARROW_TARGET_SIDE_GAP * density else 0f
-            val effDx = if (isMirrored) -dx else dx
-            val startX = screenX[index] + effDx * ARROW_GAP * density - dy * sideGap
-            val startY = screenY[index] + dy * ARROW_GAP * density + effDx * sideGap
-            val endX = startX + effDx * ARROW_SIZE * density
+            if (dx == 0f && dy == 0f) continue
+            val startX = x + dx * ARROW_GAP * density
+            val startY = y + dy * ARROW_GAP * density
+            val endX = startX + dx * ARROW_SIZE * density
             val endY = startY + dy * ARROW_SIZE * density
             arrowPaint.color = colorFor(jointStates[index])
-            drawArrow(canvas, startX, startY, endX, endY, effDx, dy, arrowOutlinePaint)
-            drawArrow(canvas, startX, startY, endX, endY, effDx, dy, arrowPaint)
+            drawArrow(canvas, startX, startY, endX, endY, dx, dy, arrowOutlinePaint)
+            drawArrow(canvas, startX, startY, endX, endY, dx, dy, arrowPaint)
         }
     }
 
-    private fun drawTarget(canvas: Canvas, index: Int, target: TargetJointPosition) {
-        val normTargetX = if (isMirrored) (1f - target.x) else target.x
-        val x = normTargetX * displayedWidth + offsetX
-        val y = target.y * displayedHeight + offsetY
-        val radius = TARGET_MARKER_RADIUS * density
-        targetPaint.color = colorFor(jointStates[index])
+    private fun drawTarget(canvas: Canvas, index: Int, x: Float, y: Float) {
+        for (i in BONES.indices) {
+            if (boneStates[i] == PostureVisualState.NORMAL) continue
+            val (start, end) = BONES[i]
+            val neighbor = when (index) {
+                start -> end
+                end -> start
+                else -> continue
+            }
+            if (renderable[neighbor]) {
+                canvas.drawLine(screenX[neighbor], screenY[neighbor], x, y, ghostPaint)
+            }
+        }
+
+        val deltaX = x - screenX[index]
+        val deltaY = y - screenY[index]
+        val distance = kotlin.math.hypot(deltaX, deltaY)
+        // Shrink the ring and arrow with the gap so a small adjustment still has an endpoint.
+        val radius = minOf(TARGET_MARKER_RADIUS * density, max(3f * density, distance * .24f))
+        if (distance > 12f * density) {
+            val dx = deltaX / distance
+            val dy = deltaY / distance
+            val startGap = minOf(ARROW_GAP * density, distance * .25f)
+            val startX = screenX[index] + dx * startGap
+            val startY = screenY[index] + dy * startGap
+            val endX = x - dx * radius
+            val endY = y - dy * radius
+            arrowPaint.color = targetPaint.color
+            drawArrow(canvas, startX, startY, endX, endY, dx, dy, arrowOutlinePaint)
+            drawArrow(canvas, startX, startY, endX, endY, dx, dy, arrowPaint)
+        }
         targetFillPaint.color = targetPaint.color
         targetFillPaint.alpha = TARGET_FILL_ALPHA
         canvas.drawCircle(x, y, radius, targetFillPaint)
@@ -289,7 +299,8 @@ class SkeletonOverlay(context: Context) : View(context) {
 
     private fun drawArrow(canvas: Canvas, startX: Float, startY: Float,
                           endX: Float, endY: Float, dx: Float, dy: Float, paint: Paint) {
-        val head = ARROW_HEAD_SIZE * density
+        val head = minOf(ARROW_HEAD_SIZE * density,
+            kotlin.math.hypot(endX - startX, endY - startY) * .45f)
         canvas.drawLine(startX, startY, endX, endY, paint)
         canvas.drawLine(endX, endY, endX - dx * head - dy * head,
             endY - dy * head + dx * head, paint)

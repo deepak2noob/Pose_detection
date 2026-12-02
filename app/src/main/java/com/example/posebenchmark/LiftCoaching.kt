@@ -11,7 +11,8 @@ import kotlin.math.sqrt
 internal data class LiftFrame(
     val message: String,
     val guidance: PostureGuidance = PostureGuidance(),
-    val completedRep: LiftRepMetrics? = null
+    val completedRep: LiftRepMetrics? = null,
+    val needsSetup: Boolean = false
 )
 
 /** Complete a cycle only after a sustained bottom and a return to the top. */
@@ -157,7 +158,7 @@ internal class DeadliftCoaching {
             calibrationSide = side
             calibrationCount++
             neutralOutline += (bow - neutralOutline) / calibrationCount
-            return LiftFrame("Stand tall briefly to set your starting posture")
+            return LiftFrame("Stand tall briefly to set your starting posture", needsSetup = true)
         }
 
         val completed = cycle.update(bottom, top, now)
@@ -174,7 +175,7 @@ internal class DeadliftCoaching {
 
     private fun viewLost(message: String): LiftFrame {
         reset()
-        return LiftFrame(message)
+        return LiftFrame(message, needsSetup = true)
     }
 
     private fun sideConfidence(points: List<NormalizedLandmark>, side: Int) =
@@ -236,7 +237,7 @@ internal class BenchPressCoaching {
         val required = listOf(11, 12, 13, 14, 15, 16, 23, 24)
         if (required.any { confidence(points, it) < .60f } || world.size <= 24) {
             reset()
-            return LiftFrame(SETUP)
+            return LiftFrame(SETUP, needsSetup = true)
         }
         val shoulders = List(2) { world[11 + it].vector() }
         val hips = (world[23].vector() + world[24].vector()) * .5
@@ -249,7 +250,7 @@ internal class BenchPressCoaching {
         val bends = List(2) { angle(upperArms[it] * -1.0, forearms[it]) }
         if (!torsoDown.length.isFinite() || bends.any { !it.isFinite() }) {
             reset()
-            return LiftFrame(SETUP)
+            return LiftFrame(SETUP, needsSetup = true)
         }
 
         val completed = cycle.update(bends.all { it <= 115 }, bends.all { it >= 155 }, now)
@@ -261,8 +262,17 @@ internal class BenchPressCoaching {
             val evidence = bends[side] <= 140 && across > .07 &&
                 hypot(across, towardHips) >= arm.length * .55 && flare >= 78
             val fault = faults[side].update(evidence, now) ?: return@mapNotNull null
+            val dx = points[23 + side].x() - points[11 + side].x()
+            val dy = points[23 + side].y() - points[11 + side].y()
+            val towardTorso = when {
+                abs(dx) > abs(dy) ->
+                    if (dx > 0f) CorrectionDirection.RIGHT else CorrectionDirection.LEFT
+                dy > 0f -> CorrectionDirection.DOWN
+                dy < 0f -> CorrectionDirection.UP
+                else -> null
+            }
             VisualCue("bench_elbow", fault, 13 + side, listOf(11 + side to 13 + side),
-                confidence = confidence(points, 13 + side), timestampMs = now)
+                direction = towardTorso.takeIf { evidence }, confidence = confidence(points, 13 + side), timestampMs = now)
         }
         val message = if (cues.isEmpty()) "Lower with control and keep your elbows slightly toward your sides"
             else "Elbows are flaring. On the next rep, bring them slightly toward your sides."

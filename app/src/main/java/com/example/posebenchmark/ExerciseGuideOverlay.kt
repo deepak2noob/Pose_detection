@@ -22,6 +22,9 @@ class ExerciseGuideOverlay(context: Context) : FrameLayout(context) {
     private val start = label(13f, Color.WHITE)
     private val coverage = label(13f, Color.WHITE)
     private val framingStatus = label(12f, WorkoutUi.ACCENT)
+    private val benchSafety = label(12f, 0xffffd780.toInt()).apply {
+        text = BenchPressCoaching.SAFETY
+    }
     private val diagram = SetupPoseDiagram(context)
     private val body = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
@@ -35,6 +38,9 @@ class ExerciseGuideOverlay(context: Context) : FrameLayout(context) {
         automatic = false
         setExpanded(true)
     }.apply { contentDescription = "Open exercise setup" }
+
+    val isExpanded: Boolean
+        get() = card.visibility == VISIBLE
 
     private var exercise: ExerciseType? = null
     private var automatic = true
@@ -70,19 +76,17 @@ class ExerciseGuideOverlay(context: Context) : FrameLayout(context) {
         body.addView(framingStatus, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(8)
         })
+        body.addView(benchSafety, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(8)
+        })
         addView(card, LayoutParams(-1, -2))
         addView(reopen, LayoutParams(-2, dp(48), Gravity.TOP or Gravity.END))
-        setExpanded(true)
+        setExpanded(false)
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = minOf(MeasureSpec.getSize(widthMeasureSpec), dp(480))
         super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
-    }
-
-    fun reset(profile: ExerciseProfile) {
-        exercise = null
-        show(profile, SetupDisplay())
     }
 
     fun show(profile: ExerciseProfile, display: SetupDisplay) {
@@ -100,9 +104,10 @@ class ExerciseGuideOverlay(context: Context) : FrameLayout(context) {
             visibleSinceMs = null
             pendingStatus = ""
             framingStatus.text = "Move into the camera frame"
-            setExpanded(true)
+            benchSafety.visibility = if (profile.exercise == ExerciseType.BENCH_PRESS) VISIBLE else GONE
+            setExpanded(benchSafety.visibility == VISIBLE)
         }
-        if (card.visibility != VISIBLE) return
+        if (!isExpanded) return
 
         val status = when {
             display.coachingLandmarksVisible -> "Key joints are in view"
@@ -151,7 +156,7 @@ class ExerciseGuideOverlay(context: Context) : FrameLayout(context) {
         minHeight = 0
         setPadding(dp(8), 0, dp(8), 0)
         backgroundTintList = null
-        background = WorkoutUi.control(context, WorkoutUi.BG, 10, WorkoutUi.LINE)
+        background = WorkoutUi.control(context, 0xbb101413.toInt(), 24)
         setOnClickListener { action() }
     }
 }
