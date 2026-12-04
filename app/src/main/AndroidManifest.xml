@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -20,6 +21,12 @@
 
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize"
+            android:exported="false" />
+        <activity android:name=".WorkoutSetupActivity" android:exported="false" />
+        <activity android:name=".WorkoutResultsActivity" android:exported="false" />
+        <activity
+            android:name=".HomeActivity"
             android:exported="true">
 
             <intent-filter>
